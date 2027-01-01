@@ -4,7 +4,8 @@ Renders the map from novel viewpoints, repairs each render with a single-step di
 conditioned on a nearby real photograph, and writes the repaired image together with a
 per-pixel record of what the fixer changed, so the optimiser can distil the detail into the
 splats as weak supervision and label fixer-only content **predicted**. Results and the decision
-are in [REPORT.md](REPORT.md).
+are in [REPORT.md](REPORT.md). **On the 16 GB MacBook Air** (fp16, <= 6 GB, 3.5 s per 1024x576 frame): `difix_mac.py`,
+`mac.py` (generated chase clips from the viewer's own frames), `mac_eval.py`; see [pipeline/lite/MACGEN.md](../lite/MACGEN.md).
 
 ## Model, licence, settings
 

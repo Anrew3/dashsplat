@@ -46,6 +46,7 @@ PREVIEW = [
     "ground",
     "atlas",
     "movers",
+    "semantics",
     "publish",
 ]
 FULL = [
@@ -95,6 +96,7 @@ ART = {
     ],
     "atlas": ["work/run/atlas", "work/run/atlas-report/verified.json"],
     "movers": ["work/run/objects", "work/run/objects.json"],
+    "semantics": ["maps/semantics", "work/run/semantics-scene"],
     "publish": ["work/run/published.json"],
     "production": ["full/depth", "full/masks"],
     "removal": ["full/maps/movers-v1/remove-index.json", "full/maps/movers-v1/remove"],
@@ -196,6 +198,7 @@ def sources(stage, legacy=None):
         "ground": ["road", "photo", "scene"],
         "atlas": ["groundtex"],
         "movers": ["movers"],
+        "semantics": ["semantics"],
         "production": ["depth", "masks"],
         "removal": ["movers"],
         "teacher": ["ibr", "stitch", "livemap"],
@@ -380,8 +383,12 @@ def exclusions(root, k):
 def validate(root, k):
     signs = outputs(root, k)
     if k == "inventory":
+        from pipeline.common.cameras import cams_from_rig
+
         inv = read(root / "inventory.json")
-        if not inv["clips"] or not inv["windows"] or len(inv["counts"]) != 6:
+        if not inv["clips"] or not inv["windows"] or len(inv["counts"]) != len(
+            cams_from_rig(HOME / "calib/rig.json")
+        ):
             raise ValueError("invalid inventory")
     if k == "ingest":
         import numpy as np
@@ -711,7 +718,7 @@ def run(a):
                         )
                         try:
                             rc = wait_worker(
-                                child, k in ("masks", "ground", "atlas", "movers")
+                                child, k in ("masks", "ground", "atlas", "movers", "semantics")
                             )
                         except BaseException:
                             os.killpg(child.pid, signal.SIGCONT)

@@ -12,8 +12,7 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import type { DriveState } from "../scene/drive";
 import { AO_HALF_X, AO_HALF_Y, contactShadowTexture, EGO } from "./contactShadow";
 
-const STEER_RATIO = 10.3; // steering-wheel degrees per road-wheel degree
-const TYRE_R = 0.345;
+import { roadWheelAngle, spinStep } from "./wheelMath";
 
 // base colour (sRGB), metalness (metallic flake: the base reflects the environment tinted), roughness of the
 // base layer under a glossy clear coat
@@ -104,13 +103,12 @@ function spillTexture() {
 
 export class Car {
   readonly root = new THREE.Group();
-  private wheels: { node: THREE.Object3D; front: boolean }[] = [];
+  private wheels: { node: THREE.Object3D; front: boolean; r: number; angle: number }[] = [];
   private paint = new THREE.MeshPhysicalMaterial({ name: "paint", clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1 });
   // tinted glass: nearly black, with the reflection of a 1.5 index surface (strong at grazing angles)
   // (the coated roof and windows reflect more than bare glass: index 2.0 for the reflection, about 11 % head-on)
   private glass = new THREE.MeshPhysicalMaterial({ name: "glass", color: 0x040506, metalness: 0, roughness: 0.02, ior: 2.0, transparent: true, opacity: 0.92, envMapIntensity: 1.5, specularIntensity: 1, depthWrite: true });
   private spill: THREE.Mesh;
-  private spin = 0;
   private lastS = NaN;
   private lastSpeed = NaN;
   private decel = 0;
@@ -181,7 +179,7 @@ export class Car {
     this.model = model;
     this.root.add(model);
     model.traverse((o) => {
-      if (o.name.startsWith("wheel_")) this.wheels.push({ node: o, front: o.name.includes("_f") });
+      if (/^wheel_(fl|fr|rl|rr)$/.test(o.name)) this.wheels.push({ node: o, front: o.name.includes("_f"), r: o.position.z, angle: 0 });
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
       m.frustumCulled = false;
@@ -259,16 +257,18 @@ export class Car {
     this.root.position.set(st.x, st.y, st.z);
     this.root.rotation.set(st.roll, -st.pitch, st.yaw, "ZYX");
     carGround.value = st.z;
-    // positive steering-wheel angle turns right on this car
-    const target = THREE.MathUtils.degToRad(-st.steer / STEER_RATIO);
-    this.steerSmoothed += (target - this.steerSmoothed) * (1 - Math.exp(-dt / 0.06));
-    // the wheels roll with the distance driven, at most 24 degrees a frame: faster, a five-spoke wheel strobes
-    // (turns backwards or stands still at 60 fps), so it is shown turning steadily forward instead
+    // road-wheel angle from the pre-smoothed steering-wheel angle: a pure function of drive time, so a seek or an
+    // offline frame gives the same angle as playback. A wheel node's hub height is its rolling radius.
+    this.steerSmoothed = roadWheelAngle(st.steerS);
+    // the wheels roll with the distance driven, at most 33 degrees a frame (a five-spoke wheel repeats every 72:
+    // faster it strobes), spun about the axle first, then steered about the vertical
     const ds = Number.isNaN(this.lastS) ? 0 : st.s - this.lastS;
     this.lastS = st.s;
-    if (Math.abs(ds) > 3) this.spin = st.s / TYRE_R;
-    else this.spin += THREE.MathUtils.clamp(ds / TYRE_R, -0.42, 0.42);
-    for (const w of this.wheels) w.node.rotation.set(0, this.spin, w.front ? this.steerSmoothed : 0, "ZYX");
+    const jump = Math.abs(ds) > 3;
+    for (const w of this.wheels) {
+      w.angle = jump ? st.s / w.r : w.angle + spinStep(ds, w.r);
+      w.node.rotation.set(0, w.angle, w.front ? this.steerSmoothed : 0, "ZYX");
+    }
     // braking: the telemetry's flag, a deceleration over 1.3 m/s^2, or holding at a standstill
     if (dt > 0 && !Number.isNaN(this.lastSpeed) && Math.abs(st.speed - this.lastSpeed) < 2) {
       const a = (st.speed - this.lastSpeed) / dt;

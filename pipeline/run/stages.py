@@ -54,6 +54,14 @@ def main():
         reconstruct(stage)
 
 
+def rig_cams():
+    """Camera names of the installed rig (HW4: six, HW3: four). Raises on any other set."""
+    from pipeline.common.cameras import cams_from_rig
+
+    rig = Path("calib/rig.json")
+    return cams_from_rig(rig if rig.is_file() else HOME / "calib/rig.json")
+
+
 def keyframes(production=False):
     import numpy as np
 
@@ -77,8 +85,9 @@ def keyframes(production=False):
             0,
         )
     doc = read("depth/keyframes.json")
-    if any(not rows for rows in doc["frames"].values()) or len(doc["frames"]) != 6:
-        raise ValueError("missing six-camera keyframe support")
+    cams = rig_cams()
+    if any(not rows for rows in doc["frames"].values()) or len(doc["frames"]) != len(cams):
+        raise ValueError(f"missing {len(cams)}-camera keyframe support")
     if not production:
         write("work/run/preview-keys.json", doc)
 
@@ -92,10 +101,66 @@ def masks():
                 ("sky", "png"),
                 ("dyn", "png"),
                 ("dyn", "json"),
+                ("semantic", "png"),
             ]:
                 p = Path(f"masks/{kind}/{c}/{e['n']:06d}.{ext}")
                 if not p.is_file() or not p.stat().st_size:
                     raise FileNotFoundError(p)
+
+
+def semantics_checked():
+    """Voxel fusion, static objects, lanes (from the atlas of this run) and the viewer export."""
+    atlas = Path("work/run/atlas/ground.json")
+    if not atlas.is_file():
+        raise FileNotFoundError(atlas)
+    if not any(Path("masks/semantic").glob("*/*.png")):
+        raise FileNotFoundError("masks/semantic: re-run masks with the N1 semantic writer")
+    mod("semantics.run", "--root", ".", "--scene", "work/run/semantics-scene", "--ground", atlas)
+    d = Path("work/run/semantics-scene/semantics")
+    doc = read(d / "semantics.json")
+    vox = doc["voxel"]
+    chunks = vox.get("chunks") or [{"file": vox["file"], "count": vox["count"]}]  # N5 v2, or v1
+    if sum(c["count"] for c in chunks) <= 0:
+        raise ValueError("semantic map has no voxels")
+    for c in chunks:
+        if (d / c["file"]).stat().st_size != 8 * c["count"]:
+            raise ValueError(f"{c['file']} size does not match its count")
+    for f in (doc["lanes"], doc["static"]):
+        if read(d / f).get("format") is None:
+            raise ValueError("bad semantic document " + f)
+    # fuse.json carries the view counts (run.json only has timings); accept either.
+    stats = {}
+    for name in ("fuse.json", "run.json"):
+        p = Path("maps/semantics") / name
+        if p.is_file():
+            stats = {**read(p), **stats}
+    views, used = stats.get("views"), stats.get("views_used")
+    if views is None or used is None:
+        raise ValueError("maps/semantics has no views / views_used statistics")
+    if views <= 0:
+        raise ValueError("semantic fusion saw no views")
+    ratio = used / views
+    if ratio < 0.5:
+        raise ValueError(f"semantic fusion used only {used}/{views} views ({ratio:.0%} < 50%)")
+    if ratio < 0.9:
+        print(f"WARNING: semantic fusion used only {used}/{views} views ({ratio:.0%} < 90%)", flush=True)
+    return dict(views=views, views_used=used)
+
+
+def semantics():
+    """Optional stage: a failure is logged and recorded in a receipt, never blocks publish."""
+    try:
+        info = semantics_checked()
+        receipt = dict(status="ok", **info)
+    except Exception as e:  # noqa: BLE001 - deliberately broad: semantics must never block publish
+        print(f"WARNING: semantics stage failed and is SKIPPED, publish continues without it: {type(e).__name__}: {e}", flush=True)
+        receipt = dict(status="failed", skipped=True, error=f"{type(e).__name__}: {e}")
+        # drop partial output so publish cannot ship a half-written semantic map
+        shutil.rmtree("work/run/semantics-scene", ignore_errors=True)
+    for d in (Path("maps/semantics"), Path("work/run/semantics-scene")):
+        d.mkdir(parents=True, exist_ok=True)
+    write("work/run/semantics-receipt.json", receipt)
+    write("maps/semantics/receipt.json", receipt)
 
 
 def tracking():
@@ -126,7 +191,12 @@ def tracking():
 
 def road():
     import numpy as np
+    from pipeline.common.cameras import HW4_ORDER_DEPTH, ordered, profile_of
     from pipeline.common.rig import Trajectory, load_rig
+
+    def road_cams(rig):
+        # HW4: the original six-name order; HW3: the same order without the pillars
+        return ordered(rig, HW4_ORDER_DEPTH) if profile_of(rig) else list(HW4_ORDER_DEPTH)
     from pipeline.road import pairs
     from pipeline.road.geometry import ground_to_pixels, pixels_to_ground
 
@@ -153,16 +223,7 @@ def road():
         ):
             raise ValueError("invalid SE(3) road poses: " + stem)
         per = {}
-        for i, c in enumerate(
-            [
-                "front",
-                "back",
-                "left_pillar",
-                "right_pillar",
-                "left_repeater",
-                "right_repeater",
-            ]
-        ):
+        for i, c in enumerate(road_cams(load_rig())):
             cam = load_rig()[c]
             vals = m[(m[:, 1] == i) & (m[:, 10] == 1)]
             es = []
@@ -387,6 +448,8 @@ def reconstruct(stage):
     elif stage == "movers":
         tracking()
         bake_movers()
+    elif stage == "semantics":
+        semantics()
     elif stage == "publish":
         publish(
             Path("scene/road-live-v2"),

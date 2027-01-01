@@ -16,10 +16,13 @@ from pathlib import Path
 import numpy as np
 
 RS = Path(os.environ.get("RS", "~/dev/reality-splat")).expanduser()
-CAMS = ["front", "back", "left_pillar", "right_pillar", "left_repeater", "right_repeater"]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import rig as crig  # noqa: E402
+from common.cameras import HW4_ORDER_DEPTH, active_cams  # noqa: E402
+
+# HW4 order unless calib/rig.json is an HW3 rig (then the same order without the pillars)
+CAMS = active_cams(HW4_ORDER_DEPTH, RS / "calib" / "rig.json")
 
 def setup_env(threads=8):
     """Process-wide settings: thread caps (shared CPU), MPS fallback, duplicate-OpenMP workaround."""

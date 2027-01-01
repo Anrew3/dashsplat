@@ -1,0 +1,200 @@
+{
+ "_doc": "Single source of pins for the RunPod session kit (pipeline/cuda/session). Revisions resolved 2026-11-25 with huggingface_hub.model_info / git ls-remote (read-only). bootstrap.sh reads this file through lockfile.py; tests check that every job's model/env is pinned here.",
+ "image": {
+  "ref": "nvcr.io/nvidia/pytorch:25.03-py3@sha256:54fd644e268346657619a987596e522e813d7abaaf92faafbe815b2b43cff16d",
+  "why": "Same digest as pipeline/cuda (Task 5 full drive, round 3 Fixer): CUDA 12.8.1, Python 3.12, NGC torch + transformer_engine (Fixer), setup-drive.sh validated on it. Larger than runpod/pytorch (pull ~5-8 min on an uncached host)."
+ },
+ "dataset": {
+  "repo": "cfahlgren1/tesla-fsd-drive-5min",
+  "revision": "0e7fe2686e1c74e172f3f164a2a8405d2e664b8d",
+  "licence": "CC BY 4.0 (Model Y HW4; GPS removed by the uploader: never geolocate)",
+  "clips": [
+   "clip_00",
+   "clip_01",
+   "clip_02",
+   "clip_03",
+   "clip_04"
+  ],
+  "bytes_approx": 1700000000
+ },
+ "models": {
+  "m2f_vistas": {
+   "repo": "facebook/mask2former-swin-large-mapillary-vistas-semantic",
+   "revision": "4772b6bf101d91f2534c106dc524d906aeb3c68a",
+   "licence": "card 'other'; Mapillary Vistas terms unverified: non-commercial teacher, label the student",
+   "role": "DSEG teacher (soft labels)"
+  },
+  "segformer_b2_city": {
+   "repo": "nvidia/segformer-b2-finetuned-cityscapes-1024-1024",
+   "revision": "d633b2072669ca68d8f8e309de9b52bfdbf6bf72",
+   "licence": "NVIDIA SegFormer licence (card 'other', non-commercial)",
+   "role": "DSEG student init (same as perceive.py)"
+  },
+  "dav2_small": {
+   "repo": "depth-anything/Depth-Anything-V2-Small-hf",
+   "revision": "5426e4f0f36572d16453bbda7a8389317b1bef99",
+   "licence": "Apache-2.0",
+   "role": "DDEPTH student init (same as perceive.py)"
+  },
+  "moge2_vitl": {
+   "repo": "Ruicheng/moge-2-vitl-normal",
+   "revision": "cb0e8bbd6b1e243589717c78e750b1ba4c093acf",
+   "licence": "MIT (HF tag)",
+   "role": "DDEPTH teacher, metric anchor"
+  },
+  "da3_giant": {
+   "repo": "depth-anything/DA3NESTED-GIANT-LARGE-1.1",
+   "revision": "b2359bdf726fb44ef62acca04d629dcf158053e7",
+   "licence": "CC BY-NC 4.0",
+   "role": "DDEPTH teacher (pipeline/depth/models.py 'da3nested-1.1', runs in .venv)"
+  },
+  "depthpro2": {
+   "repo": "apple/DepthPro2-H",
+   "revision": "68426c789f75a7c760273e857222625b4fe69576",
+   "licence": "Apple AMLR research-use only (non-commercial scientific research)",
+   "role": "DDEPTH teacher (metric, H+ class)"
+  },
+  "difix_ref": {
+   "repo": "nvidia/difix_ref",
+   "revision": "d4830559772a5795c9d136302c5b197d6418d3fb",
+   "licence": "NVIDIA research/non-commercial + SD-Turbo terms",
+   "role": "Difix LoRA base"
+  },
+  "sd_turbo": {
+   "repo": "stabilityai/sd-turbo",
+   "revision": "b261bac6fd2cf515557d5d0707481eafa0485ec2",
+   "licence": "Stability AI non-commercial research community licence",
+   "role": "Difix backbone (loaded by the Difix3D code)"
+  },
+  "fixer": {
+   "repo": "nvidia/Fixer",
+   "revision": "ca20a25b55baa15dfc557db4c9b99168da8c2e14",
+   "licence": "NVIDIA Open Model License (commercial/non-commercial)",
+   "role": "Fixer timing / quality test"
+  },
+  "instant_nurec": {
+   "repo": "nvidia/instant-nurec",
+   "revision": "73536a971c00ff9d505c93815c90ef31414c21da",
+   "licence": "NVIDIA Open Model License; code Apache-2.0",
+   "role": "feed-forward splat test (research/12 D.2)"
+  }
+ },
+ "git": {
+  "difix3d": {
+   "url": "https://github.com/nv-tlabs/Difix3D",
+   "commit": "c76edc595586e16732c91ddee82f3a6d83a8a9cc",
+   "licence": "NVIDIA (code), non-commercial"
+  },
+  "fixer": {
+   "url": "https://github.com/nv-tlabs/Fixer",
+   "commit": "b39dfcaf4eeec90dc943b057ff368c16252c6c6e",
+   "licence": "Apache-2.0"
+  },
+  "instant_nurec": {
+   "url": "https://github.com/NVIDIA/instant-nurec",
+   "commit": "f2ecafcdf28f2dc8f2cc17447a772571cde558be",
+   "licence": "Apache-2.0"
+  },
+  "moge": {
+   "url": "https://github.com/microsoft/MoGe",
+   "commit": "74fbce054ebed49800de42d0ad0e83495065719a",
+   "licence": "MIT"
+  },
+  "depthpro2": {
+   "url": "https://github.com/apple-aiml-research/ml-depth-pro-2",
+   "commit": "aa389cbb0b74341664ed663a0966c859905cd6c0",
+   "licence": "Apple sample code licence (code); weights research-only"
+  },
+  "depth_anything_3": {
+   "url": "https://github.com/ByteDance-Seed/Depth-Anything-3",
+   "commit": "3d835ec1a5802d64a8b8b15f817a1ab54809bfe4",
+   "licence": "Apache-2.0 (code)"
+  },
+  "metalsplat": {
+   "url": "https://github.com/tchauffi/metalsplat",
+   "commit": "84e8c3a433f71c107e9387d3f72a765436c11f6e",
+   "licence": "MIT (model/optimiser code; its Metal kernels are unused on CUDA)"
+  }
+ },
+ "pip": {
+  "_doc": "Installed with --system-site-packages on top of the image's NGC torch/torchvision (constraint file envs/ngc.txt written by setup.sh). .venv and envs/genfill come from pipeline/cuda/setup-drive.sh with its own pins (constraints-*.txt, gsplat==1.5.3). envs/student matches the Mac's .venv (transformers 5.24.1, hub 2.4.0, peft 0.22.0) so saved students load there unchanged; it also hosts the Mask2Former / MoGe-2 / Depth Pro 2 teachers (depth_pro_2 needs hub >= 1). DA3 runs in .venv (setup-drive.sh pins). envs/fixer copies round3_worker.sh's proven Fixer pins.",
+  "student": [
+   "transformers==5.24.1",
+   "huggingface-hub==2.4.0",
+   "peft==0.22.0",
+   "accelerate==1.16.0",
+   "safetensors==0.8.0",
+   "opencv-python-headless==4.10.0.84",
+   "av==14.4.0",
+   "numpy==1.26.4",
+   "timm==1.0.31",
+   "pillow-heif==1.9.0",
+   "click==8.1.8",
+   "scipy==1.15.3"
+  ],
+  "student_git": [
+   "moge @ git+https://github.com/microsoft/MoGe@74fbce054ebed49800de42d0ad0e83495065719a"
+  ],
+  "student_nodeps": [
+   "depth_pro_2 @ git+https://github.com/apple-aiml-research/ml-depth-pro-2@aa389cbb0b74341664ed663a0966c859905cd6c0"
+  ],
+  "genfill_extra": [
+   "lpips==0.1.4"
+  ],
+  "fixer": [
+   "numpy==1.26.4",
+   "transformers==4.51.3",
+   "diffusers==0.33.1",
+   "huggingface-hub==0.32.4",
+   "accelerate==1.6.0",
+   "peft==0.14.0",
+   "qwen-vl-utils==0.0.11",
+   "decord",
+   "einops>=0.8.1",
+   "einops-exts",
+   "ninja",
+   "omegaconf==2.3.0",
+   "fvcore",
+   "boto3",
+   "loguru",
+   "natsort",
+   "imageio",
+   "imageio-ffmpeg",
+   "hydra-core",
+   "mediapy",
+   "ftfy",
+   "sentencepiece",
+   "attrs",
+   "webdataset",
+   "pynvml",
+   "better-profanity",
+   "ipdb",
+   "pycocotools",
+   "termcolor"
+  ],
+  "fixer_nodeps": [
+   "megatron-core==0.10.0",
+   "cosmos-predict2==1.0.9"
+  ]
+ },
+ "difix_train": {
+  "_doc": "Flags for Difix3D src/train_difix.py at the pinned commit (README recipe: 512 px, batch 1, lr 2e-5, timestep 199, LPIPS+L2+Gram). The smoke job runs `train_difix.py --help` and fails if any flag below is missing, before any paid training minute. POD-VERIFY.",
+  "script": "src/train_difix.py",
+  "args": [
+   "--resolution",
+   "512",
+   "--train_batch_size",
+   "1",
+   "--learning_rate",
+   "2e-5",
+   "--max_train_steps",
+   "{steps}",
+   "--timestep",
+   "199",
+   "--checkpointing_steps",
+   "500",
+   "--mixed_precision",
+   "bf16"
+  ]
+ }
+}

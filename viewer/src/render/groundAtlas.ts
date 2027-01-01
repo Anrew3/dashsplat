@@ -60,6 +60,8 @@ type Res = {
   prov?: THREE.DataTexture;
   provLoading?: boolean;
   opaque?: THREE.Mesh;
+  /** road mode c: the opaque pass drawn again after the splats */
+  over?: THREE.Mesh;
   soft?: THREE.Mesh;
   /** coverage cells (CELLS x CELLS): opaque share, mesh height; and as RGBA half floats, rows ready to copy */
   cov?: Float32Array;
@@ -87,6 +89,7 @@ const frag = /* glsl */ `
 uniform sampler2D map;
 uniform sampler2D prov;
 uniform float provAmt;
+uniform float maskMode;
 uniform float pass;
 uniform float opacity;
 uniform vec4 GR;
@@ -120,6 +123,14 @@ void main() {
   if (moverInfo.x > 0.5) rgb *= rsMoverShadow(moverTex, contactAo, moverInfo.x, vW);
   if (P.y > 0.0) rgb = rsNight(rgb, vW, car, lights, P.y);
   if (pk > 0.0) rgb = mix(rgb, mix(rgb * 0.7, vec3(0.56, 0.5, 1.0), 0.55), 0.5 * pk);
+  // ?groundMask=1 (pipeline/genfill/mac.py): key colours instead of the texture, green observed, red predicted
+  // (more than half the coverage), no haze; the soft pass blends them over what is behind as usual
+  if (maskMode > 0.5) {
+    float pr = clamp(texture2D(prov, vUv).r / max(a, 0.02), 0.0, 1.0);
+    vec3 key = pr > 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    if (pass < 0.5) gl_FragColor = vec4(key, 1.0); else gl_FragColor = vec4(key * a, a);
+    return;
+  }
   float dH = length(vW.xy - HC.xy);
   float hz = smoothstep(F.x, F.y, dH);
   float hk = F.z * hz * (2.0 - hz);
@@ -139,6 +150,8 @@ export class GroundAtlas {
   readonly group = new THREE.Group();
   private readonly res = new Map<string, Res>();
   private readonly mat: { opaque: THREE.ShaderMaterial; soft: THREE.ShaderMaterial };
+  /** Live road mode c: the photo ground is drawn over the splats (depth only first, colour after them) */
+  over = false;
   private readonly uniforms: Record<string, THREE.IUniform>;
   private inflight = 0;
   private frame = 0;
@@ -178,6 +191,7 @@ export class GroundAtlas {
       map: { value: null },
       prov: { value: ZERO },
       provAmt: { value: 0 },
+      maskMode: { value: 0 },
       pass: { value: 0 },
       opacity: { value: 1 },
       GR: { value: G.grade.value },
@@ -210,9 +224,10 @@ export class GroundAtlas {
     this.covTile.generateMipmaps = false;
   }
 
-  static async load(base: string, G: SplatGlobals, anisotropy: number) {
+  static async load(base: string, G: SplatGlobals, anisotropy: number, manifest = "ground.json") {
     try {
-      const r = await fetch(base + "ground/ground.json");
+      let r = await fetch(base + "ground/" + manifest);
+      if (!r.ok && manifest !== "ground.json") r = await fetch(base + "ground/ground.json");
       if (!r.ok) return null;
       const j = (await r.json()) as GroundJson;
       if (j.format !== "reality-ground" || j.version !== 1 || !j.tiles?.length) return null;
@@ -456,15 +471,24 @@ export class GroundAtlas {
       // after the apron (-100), before the backdrop (-90), the ribbon (-50) and the splats
       r.opaque = mk(this.mat.opaque, -98);
       r.soft = mk(this.mat.soft, -97);
+      r.over = mk(this.mat.opaque, 200);
+      (r.over.material as THREE.ShaderMaterial).depthWrite = false;
+      r.over.visible = false;
     } else {
       (r.opaque.material as THREE.ShaderMaterial).uniforms.map.value = tex;
       (r.soft!.material as THREE.ShaderMaterial).uniforms.map.value = tex;
+      (r.over!.material as THREE.ShaderMaterial).uniforms.map.value = tex;
     }
   }
 
   /** the "Predicted" overlay for the drawn tiles (when the manifest declares provenance masks) */
   predicted = false;
   private provAmt = 0;
+  /** capture aid (?groundMask=1): draw the ground as key colours, green observed, red predicted */
+  set maskMode(on: boolean) {
+    this.uniforms.maskMode.value = on ? 1 : 0;
+    if (on) this.predicted = true;
+  }
   get hasProvenance() {
     return !!this.json.provenance;
   }
@@ -507,7 +531,7 @@ export class GroundAtlas {
           return;
         }
         r.prov = tex;
-        for (const m of [r.opaque, r.soft]) if (m) (m.material as THREE.ShaderMaterial).uniforms.prov.value = tex;
+        for (const m of [r.opaque, r.soft, r.over]) if (m) (m.material as THREE.ShaderMaterial).uniforms.prov.value = tex;
       } catch (e) {
         console.warn("ground provenance failed", e);
       } finally {
@@ -518,7 +542,8 @@ export class GroundAtlas {
 
   private drop(r: Res) {
     if (r.opaque) {
-      this.group.remove(r.opaque, r.soft!);
+      this.group.remove(r.opaque, r.soft!, r.over!);
+      (r.over!.material as THREE.Material).dispose();
       r.opaque.geometry.dispose();
       (r.opaque.material as THREE.Material).dispose();
       (r.soft!.material as THREE.Material).dispose();
@@ -527,7 +552,7 @@ export class GroundAtlas {
     r.prov?.dispose();
     r.prov = undefined;
     r.bitmap?.close();
-    r.opaque = r.soft = undefined;
+    r.opaque = r.soft = r.over = undefined;
     r.tex = r.bitmap = undefined;
     r.level = r.bitmapLevel = undefined;
     r.cov = undefined;
@@ -587,10 +612,11 @@ export class GroundAtlas {
       }
       if (r.opaque) {
         const op = this.presence ? this.presence(r.t.bounds) : 1;
-        for (const mm of [r.opaque, r.soft!]) {
+        for (const mm of [r.opaque, r.soft!, r.over!]) {
           (mm.material as THREE.ShaderMaterial).uniforms.opacity.value = op;
-          mm.visible = op > 0.002;
+          mm.visible = op > 0.002 && (mm !== r.over || this.over);
         }
+        (r.opaque.material as THREE.ShaderMaterial).colorWrite = !this.over;
         tiles++;
         if (r.level === 0) full++;
         r.last = this.frame;

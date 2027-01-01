@@ -7,7 +7,8 @@ from pathlib import Path
 import av
 import cv2
 import numpy as np
-from pipeline.ingest.ingest import CAMS, parse_packet
+from pipeline.common.cameras import HW3_CAMS, HW4_CAMS, cams_from_rig
+from pipeline.ingest.ingest import parse_packet
 from pipeline.ingest.ingest import main as index
 
 
@@ -21,10 +22,13 @@ def write(path, obj):
 
 def inventory(source, bounds, rig_path):
     rig = json.loads(Path(rig_path).read_text())["cameras"]
+    # the rig decides the required set: exactly the HW4 six or the HW3 four (ValueError otherwise)
+    CAMS = cams_from_rig(rig)
+    word = {4: "four", 6: "six"}[len(CAMS)]
     groups = {}
     for p in sorted(Path(source).rglob("*.mp4")):
         name, sep, c = p.stem.rpartition("-")
-        if c not in CAMS or not sep:
+        if c not in HW4_CAMS or not sep:
             continue
         group = groups.setdefault(name, {})
         if c in group:
@@ -41,7 +45,7 @@ def inventory(source, bounds, rig_path):
     for name, paths in sorted(groups.items()):
         if set(paths) != set(CAMS):
             raise ValueError(
-                f"incompatible/incomplete six-camera rig: {name} missing {set(CAMS) - set(paths)}"
+                f"incompatible/incomplete {word}-camera rig: {name} missing {set(CAMS) - set(paths)}"
             )
         starts = dict(counts)
         for c in CAMS:
@@ -155,6 +159,7 @@ def inventory(source, bounds, rig_path):
             moving=spans,
             windows=windows,
             window=[float(a), float(b)],
+            **({} if CAMS == HW4_CAMS else {"cams": CAMS}),
         ),
     )
     print(f"{len(info)} groups; {fps:.4f} Hz; motion windows {windows}", flush=True)
@@ -171,6 +176,7 @@ def ingest():
     data = Path("data")
     dest = data / "drive"
     sizes = {}
+    CAMS = inv.get("cams", HW4_CAMS)  # inventory() records the set only for non-HW4 rigs
     raw = {c: [] for c in CAMS}
     for group in inv["clips"]:
         if (group["seq"][1] - zero) / fps < a - 0.5 or (

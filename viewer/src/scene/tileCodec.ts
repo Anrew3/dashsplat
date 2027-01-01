@@ -4,7 +4,9 @@
 // Output: Spark ExtSplats arrays (float32 centres relative to the tile origin) plus one RGBA32UI texel of
 // packed times per splat:
 //   t_birth, t_death, e0, s1, e1, s2, e2 -> uint16 steps of `quantum` seconds after `base` (65535 = never)
-//   word0 = birth | death << 16, word1 = e0 | s1 << 16, word2 = e1 | s2 << 16, word3 = e2
+//   word0 = birth | death << 16, word1 = e0 | s1 << 16, word2 = e1 | s2 << 16, word3 = e2 | (class + 1) << 16 | canopy << 24
+//   (class: the PLY's optional `class` property, a Cityscapes train id, 0 = none; canopy: its optional `canopy`
+//   property, 1 = a tree-crown splat that gives way to the crown impostor from above: pipeline/lite/canopy.py)
 //
 // RSB layout (little endian): "RSB1", u32 header bytes, JSON header (padded to 4), then per splat arrays:
 //   pos u16x3 (quantised in the header bbox), scale u8x3 (ln scale in [lnMin, lnMax]), rot u32 (Spark's
@@ -122,6 +124,8 @@ export function packTimes(ply: Ply, texWidth: number) {
   const times = new Uint32Array(texWidth * rows * 4);
   const TR = ["t_birth", "t_death", "e0", "s1", "e1", "s2", "e2"].map((n) => ply.get(n));
   const hasTimes = ply.has("t_birth");
+  const CL = ply.has("class") ? ply.get("class") : null, CN = ply.has("canopy") ? ply.get("canopy") : null;
+  const tag = (i: number) => (((CL ? Math.max(0, Math.min(254, Math.round(CL(i)) + 1)) : 0) << 16) | ((CN && CN(i) > 0.5 ? 1 : 0) << 24)) >>> 0;
   let base = Infinity, top = -Infinity;
   if (hasTimes) for (let i = 0; i < count; i++) {
     const b = TR[0](i);
@@ -138,7 +142,7 @@ export function packTimes(ply: Ply, texWidth: number) {
       times[o] = (65535 << 16) >>> 0;
       times[o + 1] = (65534 | (65535 << 16)) >>> 0;
       times[o + 2] = 0xffffffff;
-      times[o + 3] = 65535;
+      times[o + 3] = (65535 | tag(i)) >>> 0;
       continue;
     }
     const b0 = TR[0](i);
@@ -149,7 +153,7 @@ export function packTimes(ply: Ply, texWidth: number) {
     times[o] = (birth | (death << 16)) >>> 0;
     times[o + 1] = (enc(Number.isNaN(e0v) ? b0 : e0v) | (enc(TR[3](i)) << 16)) >>> 0;
     times[o + 2] = (enc(TR[4](i)) | (enc(TR[5](i)) << 16)) >>> 0;
-    times[o + 3] = enc(TR[6](i));
+    times[o + 3] = (enc(TR[6](i)) | tag(i)) >>> 0;
   }
   return { times, base, quantum, hasTimes };
 }
@@ -171,8 +175,13 @@ function allocExt(count: number) {
   return { extA: new Uint32Array(maxSplats * 4), extB: new Uint32Array(maxSplats * 4) };
 }
 
-export function decodePly(buf: ArrayBuffer, texWidth: number): Decoded {
+/** loop provenance tint (pipeline/lite/LOOP.md, viewer `?gen=1`): PLY property `prov` 1 = predicted (amber),
+ *  2 = generated (magenta); observed splats keep their colour */
+const TINT: Record<number, [number, number, number, number]> = { 1: [1, 0.7, 0, 0.55], 2: [1, 0, 1, 0.6] };
+
+export function decodePly(buf: ArrayBuffer, texWidth: number, tint = false): Decoded {
   const ply = parsePly(buf);
+  const PV = tint && ply.has("prov") ? ply.get("prov") : null;
   const { count } = ply;
   const b = bboxOf(ply);
   const origin: [number, number, number] = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2];
@@ -188,8 +197,11 @@ export function decodePly(buf: ArrayBuffer, texWidth: number): Decoded {
     extAf[i4 + 1] = Y(i) - origin[1];
     extAf[i4 + 2] = Z(i) - origin[2];
     extA[i4 + 3] = toHalf(1 / (1 + Math.exp(-OP(i))));
-    extB[i4] = (toHalf(0.5 + SH_C0 * C0(i)) | (toHalf(0.5 + SH_C0 * C1(i)) << 16)) >>> 0;
-    extB[i4 + 1] = (toHalf(0.5 + SH_C0 * C2(i)) | (toHalf(S0(i)) << 16)) >>> 0;
+    let r = 0.5 + SH_C0 * C0(i), g = 0.5 + SH_C0 * C1(i), bl = 0.5 + SH_C0 * C2(i);
+    const tc = PV ? TINT[Math.round(PV(i))] : undefined;
+    if (tc) { r += (tc[0] - r) * tc[3]; g += (tc[1] - g) * tc[3]; bl += (tc[2] - bl) * tc[3]; }
+    extB[i4] = (toHalf(r) | (toHalf(g) << 16)) >>> 0;
+    extB[i4 + 1] = (toHalf(bl) | (toHalf(S0(i)) << 16)) >>> 0;
     extB[i4 + 2] = (toHalf(S1(i)) | (toHalf(S2(i)) << 16)) >>> 0;
     extB[i4 + 3] = encodeQuat(R1(i), R2(i), R3(i), R0(i)); // PLY rot is w x y z
   }

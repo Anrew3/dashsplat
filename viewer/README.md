@@ -32,7 +32,7 @@ URL parameters: `scene=road-live-v2`, `t=200` (start time, default 90 s: leaving
 `bare=1` (no car, shadow or path: for recording reference renders of the chase view), `photo=ibr-v1|<url of an ibr.json>|off`,
 `layers=sky,backdrop,cutouts,movers` (or `all`), `cutouts=5,6,7|all` (static cut-out kinds to draw), `sanity=0` (no
 cut-out checks), `audit=photo` (run every cut-out through the checks; result in `document.body.dataset.photoAudit`),
-`objFade=38,72`, `far=80,240,0.6,0.06` (optimised scenes' haze), `wbk=`, `g2=`, `clouds=0` (grade, see Look), `predicted=1`, `generated=<url>` (Generative mode), `ground=0` (the splat ground instead of the
+`objFade=38,72`, `far=80,240,0.6,0.06` (optimised scenes' haze), `wbk=`, `g2=`, `clouds=0` (grade, see Look), `predicted=1`, `groundMask=1` (capture aid for pipeline/genfill/mac.py: the textured ground as key colours, green observed, red predicted), `generated=<url>` (Generative mode), `ground=0` (the splat ground instead of the
 textured one), `moverShadows=0`.
 
 Keys: space play/pause, ←/→ 5 s (shift 30 s), ↑/↓ speed, 1 follow, 2 map, 3 car cameras (press again to cycle),
@@ -80,8 +80,16 @@ Keys: space play/pause, ←/→ 5 s (shift 30 s), ↑/↓ speed, 1 follow, 2 map
   red level with or above green) are drawn back toward grey; sky blue and strongly saturated paint are spared.
   Contrast (black point, S-curve) works on luminance only, keeping channel ratios, because a per-channel curve
   saturates dark colours and turned shaded foliage purple; the saturation lift skips shadows and colours that
-  are already saturated. "Camera" shows the footage colours. Gains come from `rsb/index.json` (written by the
-  cache tool), else from an earlier visit (localStorage), else they are estimated live. Night grades on top.
+  are already saturated. "Camera" shows the footage colours. Gains come from the scene's own `grade.json`
+  (V14, `pipeline/lite/scene_grade.py`, written by `pipeline.build`'s publish stage: the front lens, which every
+  lite photo layer is drawn in, mapped to the six lenses' consensus white balance; `sky_gains` grade the sky
+  panorama and the photographed sky, which then keep their full chroma; `?wbLive=1` ignores it), else
+  `rsb/index.json` (written by the cache tool), else from an earlier visit (localStorage), else they are
+  estimated live. Night grades on top. Lite scenes before V14 had no grade.json, and the live estimate (road
+  splats near the path) never got its 60 000 samples because their road is the photo atlas: the grade ran with
+  gains 1, 1, 1 and the screen showed the front lens's teal (demo-hf-turn: road cast G-(R+B)/2 0.086, B-R 0.059
+  on screen against 0.049 / 0.005 in the photos; with grade.json 0.051 / 0.016). The 1.16 / 0.94 / 0.94 below
+  are the original project's Model 3 drive.
 - **One grade for both modes** (second night pass): the splats and the generated clips go through the same
   Natural grade. Its neutral point comes from the footage: dry asphalt is neutral grey, and in the clip and the
   splats (both in the camera's corrected colours) it reads (0.38, 0.47, 0.46), needing the same gains as the
@@ -97,6 +105,12 @@ Keys: space play/pause, ←/→ 5 s (shift 30 s), ↑/↓ speed, 1 follow, 2 map
   0.09, blotchiness)), the rest being the procedural overcast sky; the haze colour follows the same mix. The
   car's reflections take at most half that weight and are never darker than the procedural sky. live-v4's
   panorama (luminance 0.56, blotchiness 0.072, vertical colour streaks) is shown at 12 %.
+- **Measured sky** (`<scene>/sky.json` + `sky.png`, `pipeline/lite/sky.py`): when a scene has one (and no
+  map.json `environment`), it is loaded as an environment map: shown whole, without the procedural cloud deck,
+  its horizon colour becomes the haze colour, and the car reflects it. It is the sky the cameras saw (sky-masked
+  pixels, a gradient fitted in sin(elevation), the observed band blended in at 35 %), so an overcast drive gets
+  its flat grey sky instead of the stock broken-cloud dome. Fetched only when `rsb/index.json` has no
+  `sky: false`; `?skyModel=0` keeps the procedural sky.
 - **Haze and the map's limits**: splats fade into the sky's horizon colour with horizontal distance from the
   car (50 → 140 m in the follow view; from the camera in free view, from the map centre in the map view) and
   are gone beyond it, so the coarse far field never shows as streaks. The sky's horizon band is exactly that
@@ -220,6 +234,13 @@ Stand-in: `scenes/live-v4/generated.json` (local and on the Studio) points at
   against a box model of the car (body, shoulders, glasshouse, wheels) under a CIE overcast sky: up to 90 %
   under the body, about half at the sills, fading out within a metre or two, darkest at the tyres. One soft
   texture under the car, multiplied onto whatever is there (splats, the textured road, the generated video).
+- **Own splats give way** (`egoCull` in `splatShader.ts`): the static splats near the car carry its body, shadow and
+  reflections from the training photos (road splats under and beside it, below the export's swept-volume cull,
+  which keeps only z > 0.25 m within 1.1 m of the path); drawn after the car they showed as a teal/grey haze over
+  the lower body and wheels (found by `?egoCull=` on the demo-hf-turn close-up at 9.67 s; the ground atlas, photo
+  layers, backdrop, contact shadow and fog were each switched off with no change). Splats centred inside the car's
+  box (x -1.3..4.1 m from the rear axle, half width 1.25 m, up to 2 m above the road) grown by 2.5 x their size
+  (at most 1.2 m) are hidden, always, wherever the car is. `?egoCull=0` off, `?egoCull=x0,x1,halfWidth,height` to tune.
 - **Wheels and lamps**: wheels roll with the distance driven (capped at 24 degrees a frame, so a five-spoke
   wheel turns steadily instead of strobing) and steer with the telemetry; brake lights on the `brake` flag, a
   deceleration over 1.3 m/s^2 or at a standstill (the telemetry's brake flag ends after the car park), with
@@ -250,6 +271,15 @@ default Clean; the scanned splat models stay available.
   about 2 m/s (the track's own yaw when slow or parked, never flipped backwards); speed, acceleration, yaw rate
   and distance from the smoothed track. Wheels on the textured ground where it is there. Fading in and out over
   0.45 s at the track's ends and towards 55 % where the track is predicted, as a dither (depth stays right).
+- **Photo faces** (objects.json `texture`, written by `pipeline/semantics/vehicle_tex.py`): a per-vehicle WebP
+  atlas of 2 x 2 cells (rear | front over left | right; a cell is at most 512 px) whose alpha marks the observed
+  vehicle pixels. The paint material picks the face by the surface's direction in the vehicle frame (roof and
+  underside keep the paint), takes uv from the position across the drawn box, and writes the photograph over the
+  lit colour in display space, graded like the photo layers (`VEHICLE_GRADE` shares SplatGlobals' grade): the
+  photograph already carries the light it was taken in. Glass and wheels of the Model 3 are separate materials
+  and stay as they are; on procedural bodies and catalog models the photo covers everything painted. A mirrored
+  side (never seen) is drawn at 85 %, faces never seen keep the paint. Wherever no photo covers (unseen faces, the roof, alpha holes) a photo vehicle is drawn in the flat measured body colour (display space, lifted off black, an overcast hemisphere shade, dimmed with night), never the lit PBR paint, which read solid black; photo and flat both dim at night. `window.__vehicleStats` counts vehicles made / with a loaded atlas / without a texture / failed loads (a console warning for the first untextured one and for each failed load). Eases in over 0.25 s once the atlas has
+  loaded; `?vehiclePhotos=0` draws without. Older objects.json files (no `texture`) are unchanged.
 - **Leftovers**: a car that stood long enough is baked into the static splats; in Clean mode the static splats
   give way inside each vehicle's box (above 0.15 m, soft edge), so the model stands alone.
 - **Over a generated clip** (no depth in a video): at half resolution the vehicles' depth is drawn, then every
@@ -299,6 +329,34 @@ a 1-2 cm per texel texture on a height-grid mesh, 10.24 m tiles in `ground/groun
 - **The car stands on it**: the mesh lies within a few centimetres of the drive's height; the car follows the
   mesh under it (smoothed), so the tyres neither sink nor float and the contact shadow is not cut by the road.
 
+## Vegetation from above (task TOP)
+
+`src/render/canopy.ts`, data from `pipeline/lite/canopy.py` (builder: last step of the splats stage). No camera on
+the car sees a tree crown from above, so crown splats are right only from road level; in the map view, the crane's
+top or a high orbit they were streaky green smears.
+
+- **Per-splat class**: the export adds float PLY properties `class` (Cityscapes train id, from the perception labels
+  of the keyframes that see the splat, else the voxel map, else colour + height) and `canopy` (1 = gives way from
+  above: vegetation > 0.5 m above the road, or unlabelled > 0.8 m, within 80 m of the path). `tileCodec.ts` packs
+  them into the free high bits of the time texel's 4th word (`(class + 1) << 16 | canopy << 24`; RSB carries it).
+- **Crossfade by pitch**: `topViewFade(camera)` = smoothstep of sin(pitch below the horizon) from 0.62 to 0.87
+  (about 38-60 degrees). `SplatGlobals.topView.x` fades the canopy splats out by that amount and, while above 0,
+  caps every splat's elongation at 2.5 x its middle axis (splats fitted from the road are stretched along the
+  rays: radial streaks from above). At chase pitch it is 0: the chase view is unchanged (pixel difference of the
+  four TOP chase stills against the same scene without the layer: only the re-modelled pickups, below).
+- **The impostor** (`semantics/canopy.json` + `canopy.png` RGBA + `canopy.bin` u16 cm heights, 0.4 m cells): a
+  height field over the crowns' footprint (90th percentile of the crown splats' z, smoothed, rounded down to the
+  edge as a dome) in the crown splats' own colours (weighted to the upper, saturated foliage, not the sky-greyed
+  leaf edges), drawn before the splats (core with depth, soft rim blended) with the scene grade, haze and night,
+  overcast shading and leaf-clump relief. Flagged `predicted` (the tops were never seen): the violet wash in
+  Memory mode and with `?predicted=1`. `?canopy=0` turns the layer and the splat fade off; `?canopy=debug`
+  colours the splats by class (canopy magenta, vegetation yellow, terrain cyan, unlabelled grey).
+- **Vehicles from above**: a "truck" under 2.45 m tall is a pickup (22 of 24 photo-textured "truck" tracks on
+  demo-hf60 were pickups drawn as 7 m box lorries), and a saloon drawn with the Model 3 that is not named a Tesla
+  gets a roof in its measured body colour instead of the Model 3's black glass roof.
+- Shots: `../dashsplat-work/demos/topdown/v-top/` (`top-*` final, `atlas-before-*` / `atlas-after-*` the atlas
+  step alone, `*chase-*` the chase stills at the same times).
+
 ## Movers over the optimised scene
 
 Movers are sorted with the static splats (one sort), so a vehicle behind a splat tree is hidden by it and one in
@@ -317,6 +375,42 @@ changes now apply at the start of the next frame, before it renders. Checked wit
 presented frame back: before the fix one blank frame at the first resolution step (3200x2000 to 2720x1700 at
 118.5 s), after it none in three 105-125 s runs that each crossed a step.
 
+## Live road and Live layers (V5)
+
+`src/render/liveConfig.ts`; config order: URL, then `live` in map.json (or rsb/index.json), then the defaults.
+
+- **Road compositing** (`?road=a|b|c`, `?roadUp=<ground>,<scenery>,<below>` in metres): **a** the old behaviour (ground-layer
+  splats give way only within 0.2 m of the atlas mesh); **b** (default) where the atlas is opaque, ground-layer splats give
+  way up to 1.0 m above the mesh and all other splats up to 0.35 m (road fuzz, kerb-height scatter), both down to 1 m below it;
+  **c** the atlas is drawn again after the splats (an upper bound: whatever a splat draws in front of the road is overdrawn).
+- **Instances** (`?instances=live|1` on, `0|clean` off; config `instances`): reconstructed poles / signs / lights / trees are
+  drawn in Clean and Real; in Live they are **off** by default (measured below: no gain). The grey "pole columns" of the
+  private HW3 demo were this layer's fitted core meshes drawn in Live.
+- **Layers drawn in Live**: splat tiles (ground + scenery), ground atlas (photo, 2 cm), texmesh (photo curbs/facades), movers
+  and vehicles (the catalog bodies carry the photo textures when `--demo` made them), sky, apron, ribbon / car. The map layer
+  (OSM/Overture fill) is drawn only where a scene has map data (GPS) and nothing was observed. Never in Live: semantic voxels,
+  markings and stand-in furniture (`semantics.group`, only in Clean), surface meshes (Clean / Real), instances (see above).
+- **Measured** (`pipeline/lite/road_eval.py`, `bun tools/demo.ts <scene> --roadeval views.json --variants "n:query;n:query"`):
+  the viewer is rendered from the camera pose of splat_eval's held-out keyframes (k % 8 == 4 per lens; front, left and right
+  repeater: 44 views on hf-v5 20-30 s, 90 on demo-hw3), resampled to splat_eval's pinhole and scored on the same valid pixels
+  (no sky, no movers). Road = semantic class 0, paint = `masks/paint` dilated 3 px inside the road, `grad` = gradient energy
+  of the render over the photo's on paint pixels (1 = as sharp as the photograph).
+
+| hf-v5, front lens (22 views) | road PSNR raw / colour-fit | paint PSNR raw / fit | paint grad | all-valid PSNR fit |
+|---|---|---|---|---|
+| a | 24.58 / 26.24 | 22.55 / 23.79 | 0.44 | 21.27 |
+| b (default) | 23.90 / 26.28 | 21.75 / 23.84 | 0.78 | 21.12 |
+| b, scenery up to 1 m | 22.53 / 26.22 | 19.97 / - | 1.63 | - |
+| c | 22.88 / 26.15 | 20.60 / 24.04 | 1.73 | 20.93 |
+
+Reading: the splats' road paint is blurry (grad 0.44), the atlas is sharper than the splats but not better registered:
+raw PSNR falls with more atlas (the atlas colour is offset from the photo; colour-fitted PSNR is flat within 0.1 dB), and
+grad above 1 means texture the photograph does not have (the atlas shows horizontal banding on the road at 6-20 m, from its
+per-view patches). **b** was chosen as the compromise: paint sharpness +77 %, fit PSNR unchanged, raw road PSNR -0.7 dB
+(all three lenses: -0.7 dB raw, +0.02 fit). On demo-hw3 (30 views per lens, 5 cm 3D atlas) b is +10 % sharper (0.34 to 0.37)
+and -0.55 dB raw. Instances in Live (demo-hw3, struct classes, colour-fit): 17.01 dB without, 16.99 with; hf-v5 has one
+observed pole, no change at 3 decimals. So: off in Live.
+
 ## Photographic layers
 
 `src/render/photo.ts` implements `pipeline/ibr/FORMAT.md` ("photo-layers" v1): a photographed sky, one blended
@@ -328,7 +422,8 @@ exposure was taken nearest the virtual camera.
   `stitched-opt-*` and `live-*` scenes, the newest `ibr-*` scene recorded on the same drive (same duration and
   origin) whose interval lies inside it. The cache tool's index records whether a scene has its own.
 - **Switches**: menu ("Photo layers") and `?layers=`: Sky, Backdrop, Cut-outs, Movers, each easing in and out. A
-  scene's own layers start with all four on and every cut-out kind. Borrowed layers start off (the display is one
+  scene's own layers start with all four on and every cut-out kind, or with the ibr.json's `defaultLayers` (lite
+  backdrops from `pipeline/lite/backdrop.py`: `["backdrop"]`, the measured sky stays). Borrowed layers start off (the display is one
   coherent splat scene); `?layers=sky,backdrop,cutouts,movers` is the former composition, with cut-outs of
   poles, lights and signs only (kinds 5, 6, 7). The photographed sky alone stays off too: across 93-140 s it
   carries ghost pole tops and a dark seam. `?cutouts=` picks kinds (2 building/wall, 4 fence, 5 pole, 6 light,
@@ -417,6 +512,66 @@ a lead car pulling away. It stays local (not on the Studio).
   `age = T - seen`. Seen now keeps its colour; remembered splats desaturate and cool with age (half way at about
   10 s, fully grey-blue after a minute). Thin outlines of the six camera frusta (from `rig.json`, fisheye model)
   show what is seen right now. The legend card explains the ramp.
+- **Clean**: see below.
+
+## Clean mode
+
+The scene drawn from what the pipeline understood rather than from what it photographed, in the spirit of
+Tesla's FSD visualisation: no splats, only the textured ground, the clean vehicle models, and three layers built
+from the scene's semantic map (`semantics/`, interface N5, written by `pipeline/semantics/export.py`). Key **C**,
+menu Map → Clean, or `?mode=clean`; offered only when the scene has `semantics/semantics.json` (a scene with a
+tile cache skips the fetch when `rsb/index.json` says `semantics: false`, like `ground`).
+
+- **Occupancy** (`src/render/semanticVoxels.ts`): every voxel is one instance of a unit box, inset to 0.92 of the
+  voxel, in a single draw. N5 version 2 stores the voxels in chunks of 1024 x 1024 voxel columns, each with its
+  own origin; the loader merges all chunks into one int32-indexed block relative to the first chunk's origin
+  (float32 positions stay sub-millimetre for tens of km), so a long drive is still one instanced mesh and one
+  draw call. Per-chunk meshes would let three.js cull whole 256 m chunks behind the camera, but cost one draw
+  call per chunk, over the layer budget of one. Version 1 (one origin, `voxels.bin`) still loads. Calm palette in display values: buildings light grey `#c3c6cb`,
+  walls `#b2b6bb`, fences darker `#7c8187`, vegetation desaturated green-grey `#8e9b91`; unknown classes get the
+  N5 table colour pulled 70 % to grey. Fixed sun and sky shading, edges darkened by 20 % where a face is large on
+  screen (faded out below a few pixels so distant walls do not turn into a moire grid), voxels with conf < 0.3
+  dropped and uncertain ones pulled a little towards the haze, the scene's haze and night. Ground classes (road,
+  sidewalk, terrain) are left to the textured ground when there is one; poles, lights and signs to the models.
+- **Markings** (`src/render/semanticLanes.ts`): N4 lines as flat ribbons 1.2 cm above the line's own z (which
+  `lanes.py` takes from the atlas mesh, so it agrees with `surfaceAt`) plus a polygon offset, one transparent
+  draw, edges anti-aliased in the shader. Lane lines 14-22 cm (their measured width, clamped), white `#f1f3f5` or
+  yellow `#e9b949`; stop lines 30-60 cm; road edges a faint 12 cm grey line. A `lane_dashed` polyline runs through
+  all its dashes, so it is re-dashed with the standard 3 m paint / 9 m gap pattern from its first point (a piece
+  up to 4.5 m long is one painted dash and is drawn whole). Crosswalk polygons are filled with zebra stripes,
+  0.55 m every 1.1 m along the polygon's long axis.
+- **Street furniture** (`src/render/semanticObjects.ts`): procedural models merged into one mesh with vertex
+  colours and one standard material (lit by the car's environment map): pole on a plinth, street light with a
+  rising arm and a flat luminaire, traffic light head (housing, backplate, red / amber / green lamps with visors),
+  sign plate on a thin post facing its yaw. A `traffic_light` is one N3 object per mast: post at its base, an arm
+  along yaw of `arm_length`, and a head at each of its `lamps` (else at `head`); an arm under 0.6 m is drawn
+  post-mounted. Files without `head` (older N3) get an arm along yaw when the object is longer than 1.5 m along
+  yaw, else a post-mounted head. Lamps face back along the drive where it passes nearest.
+
+Measured on the demo street below (headless Chrome, Metal, 1600x900): 141 917 voxels drawn of 212 548, 28 lines,
+13 objects; 61 fps (the page's own counter, display-capped). After the object and lane fixes the same street has
+212 709 voxels in one N5 v2 chunk, 15 lines (the dashed centre line is one line instead of 13 dashes) and 11
+objects (each mast-arm traffic light is one object instead of a head plus a pole). Screenshots: `screenshots/07-clean-chase.png`,
+`screenshots/08-clean-overhead.png`.
+
+**Surfaces and the Real look** (`src/render/semanticSurface.ts`): when the scene also has
+`semantics/surface.json` (N7, `pipeline/semantics/surface.py`, see `pipeline/semantics/SURFACE.md`), the voxel boxes
+are hidden and the static scene is drawn as smooth meshes, one draw per 51 m chunk, lit by a hemisphere light and a
+sun with shadows (on the meshes, and on the textured ground through a shadow-catcher plane), darkened near the ground
+and under overhangs. **Real** (key **R**, menu Map → Real, `?mode=real`; the default when the scene has a surface
+and no splats) uses the per-vertex photo colours; Clean colours the same meshes by class. Building massing (tinted
+violet: predicted) only closes what no camera measured. Vegetation, poles, lights and signs are not drawn from the
+surface (`?surfaceObjects=1` shows the fused ones): the procedural models stand in for furniture until the
+per-instance reconstruction lands.
+
+Demo street: `tools/clean-demo-scene.py` runs the real pipeline (`fuse` → `objects` → `lanes` → `export`) on the
+analytic street of `pipeline/semantics/tests/synth.py` with extra furniture (two mast-arm traffic lights at a
+crosswalk, street lights, signs, trees, a fence) and a painted reality-ground atlas, about 6 min at `nice 10` with
+two threads. It writes `work-fixtures/clean-demo/{rs,scene}` (gitignored); link the scene and open it:
+
+    OMP_NUM_THREADS=2 nice -n 10 ../.venv/bin/python tools/clean-demo-scene.py
+    ln -sfn ../work-fixtures/clean-demo/scene ../scenes/clean-demo
+    bun run build && bun x vite preview    # then /?scene=clean-demo&mode=clean&t=9&paused=1
 
 ## Per-splat time on the GPU
 
@@ -492,6 +647,18 @@ road-stitched-v2 60 (1.8 M / 2.2 M), road-live-v2 from 300 s 60 (0.8 M / 3.4 M),
 
 The phone row is a desktop GPU with the phone budget and resolution, not an iPhone. Resolution adapts down
 when frames run long (`dpr=` pins it). The page needs no secure-context APIs.
+
+## Demo tool
+
+`bun tools/demo.ts <scene> --scenes <scenes dir> [--rs <install root>] [--only video,stills,compare] [--seconds N] [--hud]`
+renders a scene's demo into `<scene dir>/demo/`: `tour.mp4` (1280x720, 30 fps, at most 40 s), six stills in
+`stills/`, a photograph-versus-render sheet in `compare/` (the viewer's "cams" mode at the front camera's pose
+at keyframes, beside the real frame from `<rs>/data/drive/frames/front`; skipped without a rig.json or frames),
+`demo.json` and a static `index.html`. The tour is a car-frame spline (`"linear": true` in `camera/paths.ts`)
+chosen from drive.json: chase, elevated orbits at the most eventful moments (turning, speed change), a side pass;
+short windows play in slow motion. `bun tools/demo.ts --gallery <demos dir> <scene dir>...` writes a gallery
+`index.html` with relative links to each scene's demo folder. Vehicle fades are real alpha (no screen-door
+dither), and a mover is drawn as a ghost (cool tint) only after about a second without a detection.
 
 ## Capture (film shots)
 
@@ -595,7 +762,7 @@ keep the library under 15 GB on a nearly full disk.
 ## Files
 
 `src/main.ts` app and render loop · `src/scene/` drive, rig, tile streaming, PLY/RSB codec, decode worker ·
-`src/render/` splat time shader, car, path ribbon and chevrons, sky, camera frusta · `src/camera/controller.ts`
+`src/render/` splat time shader, car, path ribbon and chevrons, sky, camera frusta, Clean mode layers (`semantic*.ts`) · `src/camera/controller.ts`
 · `src/camera/paths.ts` scripted camera paths · `src/render/director.ts` director looks · `src/ui/` HUD and icons ·
 `tools/` synthetic scene, tile cache, car preparation, street names, shot capture (`capture.ts`, `shots/`) and
 wipes (`wipe.ts`).

@@ -18,9 +18,9 @@ export type MapTile = {
   t_min: number;
   t_max: number;
 };
-export type MapJson = { t_end?: number; tiles: MapTile[]; sky?: string | null; environment?: string | null };
+export type MapJson = { live?: { road?: string; groundUp?: number; sceneryUp?: number; below?: number; instances?: boolean }; t_end?: number; tiles: MapTile[]; sky?: string | null; environment?: string | null };
 /** optional compact cache written by tools/build-tile-cache.ts */
-export type RsbIndex = { v: number; tiles: Record<string, { file: string; bytes: number; count?: number }> };
+export type RsbIndex = { live?: { road?: string; groundUp?: number; sceneryUp?: number; below?: number; instances?: boolean }; v: number; tiles: Record<string, { file: string; bytes: number; count?: number }> };
 
 type Live = {
   tile: MapTile;
@@ -79,7 +79,7 @@ export class TileManager {
     private readonly baseUrl: string,
     private readonly map: MapJson,
     private readonly G: SplatGlobals,
-    private readonly opts: { workers: number; maxSplats: number; cacheBytes: number },
+    private readonly opts: { workers: number; maxSplats: number; cacheBytes: number; tintProvenance?: boolean },
     private readonly rsb: RsbIndex | null = null,
   ) {
     this.group.name = "tiles";
@@ -208,8 +208,9 @@ export class TileManager {
       this.inflight.add(t.id);
       // use the compact cache only when it was built from this version of the tile
       const cached = this.rsb?.tiles[t.id];
-      const file = cached && cached.count === t.count ? "rsb/" + cached.file : t.file;
-      const req: TileRequest = { id: t.id, url: new URL(file, new URL(this.baseUrl, location.href)).href, texWidth: TIME_TEX_WIDTH, ...(filter ? { filter } : {}) };
+      // (?gen=1 reads the PLY: the compact cache has no provenance)
+      const file = cached && cached.count === t.count && !this.opts.tintProvenance ? "rsb/" + cached.file : t.file;
+      const req: TileRequest = { id: t.id, url: new URL(file, new URL(this.baseUrl, location.href)).href, texWidth: TIME_TEX_WIDTH, ...(filter ? { filter } : {}), ...(this.opts.tintProvenance ? { tint: true } : {}) };
       slot.w.postMessage(req);
     }
     this.updateStats();

@@ -1,0 +1,78 @@
+{
+  "format": "dashsplat-vehicle-catalog",
+  "version": 1,
+  "checked": "2026-11-25",
+  "rules": "Only files whose licence was read on the model's official page and that are <= 5 MB are downloaded (status 'downloaded'). Sources whose terms bar or block automated download, or that need a login, are listed as 'candidate' with the reason and are NOT fetched. The viewer loads 'downloaded' entries only (src/render/vehicleCatalog.ts); a kind with no fitting model keeps the Model 3 / procedural body.",
+  "models": [
+    {
+      "id": "cesium-milk-truck",
+      "kind": "van",
+      "file": "cesium-milk-truck.glb",
+      "up": "y",
+      "forward": "+z",
+      "size": [4.87, 2.79, 2.58],
+      "paintMaterials": ["truck"],
+      "glassMaterials": ["glass"],
+      "author": "Cesium",
+      "licence": "CC BY 4.0",
+      "url": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMilkTruck",
+      "licence_source": "Khronos glTF-Sample-Assets Models/CesiumMilkTruck/README.md legal text: '(c) 2017, Cesium. Creative Commons Attribution 4.0 International'",
+      "bytes": 369980,
+      "sha256": "09371b34608116de5842d23abe260bf11acf3e1554daf334a647eb566eee5c49",
+      "status": "downloaded",
+      "note": "Small box-bodied delivery truck, stylised, 2.8 m wide with mirrors: it fits a measured box only when the box is that squat, so it is rarely picked. Listed to prove the pipeline end to end, not as a quality answer."
+    },
+    {
+      "id": "khronos-carconcept",
+      "kind": "saloon",
+      "file": null,
+      "author": "Eric Chadwick / Darmstadt Graphics Group",
+      "licence": "CC BY 4.0",
+      "url": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept",
+      "bytes": 11778688,
+      "status": "rejected",
+      "note": "Licence verified, but 11.8 MB (> 5 MB limit) and it is a concept sports car with baked interior detail."
+    },
+    {
+      "id": "khronos-toycar",
+      "kind": "saloon",
+      "file": null,
+      "author": "Khronos / Wayfair",
+      "licence": "not read",
+      "url": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/ToyCar",
+      "bytes": 5422412,
+      "status": "rejected",
+      "note": "5.4 MB (> 5 MB limit) and a toy."
+    },
+    {
+      "id": "kenney-car-kit",
+      "kinds": ["saloon", "suv", "van", "lorry"],
+      "file": null,
+      "author": "Kenney",
+      "licence": "CC0 (stated on https://kenney.nl/assets/car-kit and https://kenney.nl/support)",
+      "url": "https://kenney.nl/assets/car-kit",
+      "status": "candidate",
+      "note": "Not downloaded: kenney.nl answered an automated request with HTTP 403 and its terms page was not readable, so automated download is treated as barred. Fetch the zip by hand in a browser (45 files; the page does not list the models), then run them through viewer/tools/prepare-car.ts-style cleanup. Low-poly, so it also fails the 'photographic' direction; use as a fallback."
+    },
+    {
+      "id": "carla-vehicles",
+      "kinds": ["saloon", "suv", "van", "pickup", "bus", "lorry"],
+      "file": null,
+      "author": "CARLA Simulator",
+      "licence": "CC BY (version not stated) per the CARLA README; code MIT",
+      "url": "https://github.com/carla-simulator/carla",
+      "status": "candidate",
+      "note": "Unreal-native assets (no glTF in the repo), 41 vehicles incl. the pickup, bus and vans we lack. Needs an Unreal export step and a check of the exact CC-BY version and of the trademarked shapes before use."
+    },
+    {
+      "id": "sketchfab-cc",
+      "kinds": ["saloon", "hatchback", "suv", "pickup", "van", "bus", "lorry"],
+      "file": null,
+      "author": "various",
+      "licence": "per model: CC0 / CC BY",
+      "url": "https://sketchfab.com/developers/download-api/guidelines",
+      "status": "candidate",
+      "note": "The Download API needs a logged-in account and an app that shows each model's licence; not automatable from here. Pick 2-3 CC0/CC BY models per body type by hand, record author + URL + licence here, then run prepare-car.ts."
+    }
+  ]
+}

@@ -5,6 +5,9 @@
 // "Clean" vehicles (the default) draw each one as a smooth 3D model instead (render/vehicles.ts), posed from a
 // smoothed copy of the track: positions Gaussian-smoothed (0.15 s), held still at a standstill, heading from the
 // direction of travel once moving, wheels on the textured ground where it is there.
+// VOBJ (pipeline/lite/vobj.py): a vehicle with `vobj` is an object fitted to every view of it over the whole drive
+// (canonical splats in its own frame, along its refined track); it is drawn as those splats in every mode, Clean
+// included, and only the vehicles without one fall back to the clean model + photo faces (?vobj=0 to compare).
 
 import * as THREE from "three";
 import { ExtSplats, SplatMesh } from "@sparkjsdev/spark";
@@ -15,17 +18,21 @@ import { makeTileUniforms, makeTimeModifier, makeTimeTexture, MAX_MOVER_SHADOWS,
 import { wrapAngle } from "./drive";
 import { fromHalf } from "./whiteBalance";
 import { gradeColour } from "../render/splatShader";
-import { GREY_PAINT, namedPaint, vehicleDims, vehicleKind, type Paint, type Vehicle, type VehicleKit } from "../render/vehicles";
+import { GREY_PAINT, namedPaint, vehicleDims, vehicleKind, type Paint, type Vehicle, type VehicleKit, type VehiclePhoto } from "../render/vehicles";
 
 export type TrackJson = { t: number[]; x: number[]; y: number[]; z?: number[]; yaw: number[]; state?: number[] };
 export type ContactShadow = { shape?: string; offset_xyz?: number[]; sigma_xy_m?: number[]; peak_opacity?: number };
-export type ObjectJson = { id: number | string; name?: string; class?: string; size?: number[]; file: string; predicted_file?: string | null; t_first: number; t_last: number; track: TrackJson; contact_shadow?: ContactShadow };
+/** photo faces of a vehicle (pipeline/semantics/vehicle_tex.py): a 2 x 2 atlas, rear | front over left | right */
+export type VehicleTextureJson = { file: string; layout?: string[]; faces: Record<string, { observed: boolean; predicted: boolean } | null>; paint?: string | null };
+/** a VOBJ vehicle object (pipeline/lite/vobj.py): its splats in the vehicle frame, evidence and provenance */
+export type VobjJson = { file: string; count?: number; views?: number; sides?: string[]; template?: string; dims?: number[]; observed?: number; predicted?: number };
+export type ObjectJson = { id: number | string; name?: string; class?: string; size?: number[]; file: string; vobj?: VobjJson; predicted_file?: string | null; t_first: number; t_last: number; track: TrackJson; contact_shadow?: ContactShadow; texture?: VehicleTextureJson };
 export type ObjectsJson = { objects: ObjectJson[] };
 
 type Part = { mesh: SplatMesh; ext: ExtSplats; tex: THREE.DataTexture; U: TileUniforms; loadedAt: number };
 /** the track smoothed for clean vehicles, at the track's own samples */
 type Smooth = { t: Float64Array; x: Float64Array; y: Float64Array; z: Float64Array; yaw: Float64Array; speed: Float64Array; accel: Float64Array; yawRate: Float64Array; dist: Float64Array; ghost: Float64Array; moving: boolean };
-type Mover = { o: ObjectJson; yaw: Float64Array; parts: Part[]; state: "idle" | "loading" | "live"; sm: Smooth; vehicle?: Vehicle; scanPaint?: Paint };
+type Mover = { o: ObjectJson; yaw: Float64Array; parts: Part[]; state: "idle" | "loading" | "live"; sm: Smooth; vehicle?: Vehicle; scanPaint?: Paint; obj: boolean };
 
 function gauss(t: Float64Array, v: ArrayLike<number>, sigma: number) {
   const n = t.length, out = new Float64Array(n);
@@ -44,6 +51,14 @@ function deriv(t: Float64Array, v: Float64Array) {
     out[i] = t[b] > t[a] ? (v[b] - v[a]) / (t[b] - t[a]) : 0;
   }
   return out;
+}
+
+/** the producer's per-frame `state` (1 = no detection that frame) flickers on and off on a car that is plainly seen;
+ *  a ghost is a mover that stayed unseen for about a second (a long window, then a steep step), so observed
+ *  vehicles stay solid and only really coasted ones are drawn as predicted */
+function coastGhost(t: Float64Array, state: Float64Array) {
+  const w = gauss(t, Array.from(state), 0.6);
+  return Float64Array.from(w, (v) => THREE.MathUtils.smoothstep(v, 0.6, 0.9));
 }
 
 function smoothTrack(tr: TrackJson, yawU: Float64Array): Smooth {
@@ -81,7 +96,7 @@ function smoothTrack(tr: TrackJson, yawU: Float64Array): Smooth {
   for (let i = 1; i < n; i++) dist[i] = dist[i - 1] + 0.5 * (speed[i] + speed[i - 1]) * (t[i] - t[i - 1]);
   let vmax = 0;
   for (let i = 0; i < n; i++) vmax = Math.max(vmax, speed[i]);
-  return { t, x: xs, y: ys, z: zs, yaw: yawS, speed, accel, yawRate, dist, ghost: gauss(t, ghost, 0.3), moving: vmax > 0.8 };
+  return { t, x: xs, y: ys, z: zs, yaw: yawS, speed, accel, yawRate, dist, ghost: coastGhost(t, ghost), moving: vmax > 0.8 };
 }
 
 export type Pose = { x: number; y: number; z: number; yaw: number; ghost: number };
@@ -117,7 +132,7 @@ export class ObjectManager {
       // unwrap yaw so interpolation never takes the long way round
       const yaw = Float64Array.from(o.track.yaw);
       for (let i = 1; i < yaw.length; i++) yaw[i] = yaw[i - 1] + wrapAngle(yaw[i] - yaw[i - 1]);
-      this.movers.push({ o, yaw, parts: [], state: "idle", sm: smoothTrack(o.track, yaw) });
+      this.movers.push({ o, yaw, parts: [], state: "idle", sm: smoothTrack(o.track, yaw), obj: this.vobj && !!o.vobj?.file });
     }
     this.worker.onmessage = (ev: MessageEvent<{ ok: boolean; result?: TileResult; id?: string }>) => {
       const id = ev.data.result?.id ?? ev.data.id ?? "";
@@ -125,6 +140,9 @@ export class ObjectManager {
       this.pending.delete(id);
     };
   }
+
+  /** VOBJ vehicle objects drawn as their fitted splats (?vobj=0: every vehicle as the clean model) */
+  readonly vobj = new URLSearchParams(location.search).get("vobj") !== "0";
 
   get count() {
     return this.movers.length;
@@ -208,12 +226,12 @@ export class ObjectManager {
 
   private async load(m: Mover) {
     m.state = "loading";
-    const files: [string, boolean][] = [[m.o.file, false]];
-    if (m.o.predicted_file) files.push([m.o.predicted_file, true]);
+    const files: [string, boolean][] = m.obj ? [[m.o.vobj!.file, false]] : [[m.o.file, false]];
+    if (!m.obj && m.o.predicted_file) files.push([m.o.predicted_file, true]);
     for (const [file, predicted] of files) {
       const r = await this.decode(file);
       if (!r || m.state !== "loading") continue;
-      if (!predicted && !m.scanPaint) this.scanColour(m, r);
+      if (!predicted && !m.scanPaint && !m.obj) this.scanColour(m, r);
       const ext = new ExtSplats({ extArrays: [r.extA, r.extB], numSplats: r.count });
       const tex = makeTimeTexture(r.times, r.count);
       const U = makeTileUniforms(tex, r.base, r.quantum, false, predicted);
@@ -247,6 +265,32 @@ export class ObjectManager {
     m.vehicle = undefined;
   }
 
+  /** the vehicle's photo faces (?vehiclePhotos=0 to compare without) */
+  private photo(o: ObjectJson): VehiclePhoto | undefined {
+    const tx = o.texture;
+    if (!tx?.file || !this.photos) return undefined;
+    const layout = tx.layout ?? ["rear", "front", "left", "right"];
+    const faces = (["rear", "front", "left", "right"] as const).map((k) => {
+      const f = layout.includes(k) ? tx.faces?.[k] : null;
+      return f ? (f.predicted ? 0.85 : 1) : 0;
+    }) as [number, number, number, number];
+    if (!faces.some((v) => v > 0)) return undefined;
+    return { url: new URL(tx.file, new URL(this.baseUrl, location.href)).href, faces };
+  }
+  photos = new URLSearchParams(location.search).get("vehiclePhotos") !== "0";
+
+  /** a camera-colour hex graded like the photo faces, as paint */
+  private measuredPaint(hex: string): Paint | null {
+    if (!/^#[0-9a-f]{6}$/i.test(hex)) return null;
+    const raw = new THREE.Color();
+    raw.r = parseInt(hex.slice(1, 3), 16) / 255;
+    raw.g = parseInt(hex.slice(3, 5), 16) / 255;
+    raw.b = parseInt(hex.slice(5, 7), 16) / 255;
+    const c = gradeColour(raw, this.G, { kFloor: this.G.grade.value.w });
+    const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    return { color: new THREE.Color().setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace), metal: lum > 0.5 ? 0.08 : 0.3, rough: 0.34 };
+  }
+
   /** switch between clean and scanned vehicles */
   setClean(on: boolean) {
     this.clean = on;
@@ -267,21 +311,25 @@ export class ObjectManager {
       const inRange = !!p && Math.hypot(p.x - fx, p.y - fy) < radius;
       const presence = THREE.MathUtils.smoothstep(T, t_first, t_first + EASE) * (1 - THREE.MathUtils.smoothstep(T, t_last - EASE, t_last));
       // clean: the scan is only fetched for its colour when the producer did not name one
-      const needScan = !this.clean || !namedPaint(m.o.name ?? "");
+      const needScan = m.obj || !this.clean || !namedPaint(m.o.name ?? "");
       if (m.state === "idle" && near && inRange && needScan) void this.load(m);
       if (m.state !== "idle" && (stitched || T < t_first - 6 || T > t_last + 4)) this.unload(m);
-      if (this.clean && this.kit && near && inRange && presence > 0.001) {
+      // a VOBJ object is drawn as its splats in every mode (the clean model only until they have loaded)
+      const asClean = this.clean && !(m.obj && m.parts.length);
+      if (asClean && this.kit && near && inRange && presence > 0.001) {
         if (!m.vehicle) {
           const kind = vehicleKind(m.o.name ?? "", m.o.class ?? "car", m.o.size);
-          const paint = namedPaint(m.o.name ?? "") ?? m.scanPaint ?? GREY_PAINT;
-          m.vehicle = this.kit.make({ kind, dims: vehicleDims(kind, m.o.size), paint, parked: !m.sm.moving });
+          const photo = this.photo(m.o);
+          // with photo faces, the body colour measured beside them (a lorry's white side, not its blue back)
+          const paint = (photo && m.o.texture?.paint ? this.measuredPaint(m.o.texture.paint) : null) ?? namedPaint(m.o.name ?? "") ?? m.scanPaint ?? GREY_PAINT;
+          m.vehicle = this.kit.make({ kind, dims: vehicleDims(kind, m.o.size), paint, parked: !m.sm.moving, photo, paintedRoof: !/tesla|model [3sxy]\b/i.test(m.o.name ?? "") });
           this.vehicles.add(m.vehicle.root);
         }
         if (m.scanPaint && m.vehicle.spec.paint === GREY_PAINT) m.vehicle.setPaint(m.scanPaint);
         const s = this.smoothAt(m, T);
         const g = this.groundAt?.(s.x, s.y);
         if (g != null && Math.abs(g - s.z) < 0.4) s.z = g;
-        m.vehicle.update({ ...s, fade: presence * (1 - 0.45 * s.ghost) }, this.night, dt);
+        m.vehicle.update({ ...s, fade: presence }, this.night, dt);
         n++;
         // its box for the static splats' leftovers to give way (the shadow is the model's own, strength 0 here)
         if (ns < MAX_MOVER_SHADOWS && presence > 0.05) {
@@ -300,10 +348,38 @@ export class ObjectManager {
           D[k + 10] = H;
           ns++;
         }
-      } else if (m.vehicle && (!near || !inRange || presence <= 0.001 || !this.clean)) this.dropVehicle(m);
-      for (const part of m.parts) part.mesh.parent!.visible = !this.clean && presence > 0.001;
-      if (this.clean || !m.parts.length || !p) continue;
+      } else if (m.vehicle && (!near || !inRange || presence <= 0.001 || !asClean)) this.dropVehicle(m);
+      for (const part of m.parts) part.mesh.parent!.visible = !asClean && presence > 0.001;
+      if (asClean || !m.parts.length || !p) continue;
       n++;
+      if (m.obj) {
+        // the object rides its smoothed (refined) track like the clean models; ghost only where the tracker coasted
+        const s = this.smoothAt(m, T);
+        const g = this.groundAt?.(s.x, s.y);
+        if (g != null && Math.abs(g - s.z) < 0.4) s.z = g;
+        p.x = s.x;
+        p.y = s.y;
+        p.z = s.z;
+        p.yaw = s.yaw;
+        p.ghost = s.ghost;
+        // in clean mode its box also makes the static splats' leftovers of it give way (as for the clean models)
+        if (this.clean && ns < MAX_MOVER_SHADOWS && presence > 0.05) {
+          const [L, W, H] = m.o.vobj?.dims ?? m.o.size ?? [4.5, 1.85, 1.5];
+          const k = ns * 12;
+          D[k] = s.x;
+          D[k + 1] = s.y;
+          D[k + 2] = s.z;
+          D[k + 3] = (Math.hypot(L / 2, W / 2) + 0.5) ** 2;
+          D[k + 4] = Math.cos(s.yaw);
+          D[k + 5] = Math.sin(s.yaw);
+          D[k + 6] = L / 2;
+          D[k + 7] = W / 2;
+          D[k + 8] = 0;
+          D[k + 9] = 1;
+          D[k + 10] = H;
+          ns++;
+        }
+      }
       // contact shadow: the ego car's overcast-sky occlusion (render/contactShadow.ts) scaled to the box, at the
       // producer's offset when it gives one; its footprint from the box size (the producer's sigma is a third of
       // the length, the same footprint). Drawn by the splat, ground-atlas and apron shaders (MOVER_SHADOW_GLSL), so

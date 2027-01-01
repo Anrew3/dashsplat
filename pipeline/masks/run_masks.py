@@ -9,6 +9,7 @@ Outputs, on the same grid as the depth maps (default 724x469; recorded in keyfra
   masks/road/<cam>/<n:06d>.png   uint8, 255 = road surface (extra product, used for depth scale checks)
   masks/dyn/<cam>/<n:06d>.png    uint16, instance track id of movable objects, 0 = background
   masks/dyn/<cam>/<n:06d>.json   [{id, class, score, area, bbox [x0,y0,x1,y1], moving, speed_mps}]
+  masks/semantic/<cam>/<n:06d>.png  uint8 Cityscapes train id, 255 = none / outside the calibration mask
   masks/dyn/<cam>/tracks.json    per track: class, frames, world positions, speed, moving (--motion)
 Pixels outside the calibration mask (car body, vignette, image-circle border) are 0 in every mask.
 
@@ -79,7 +80,7 @@ def segment_camera(cam_name, frames, size, seg, overwrite=False):
     rig = load_rig()
     cam = rig[cam_name]
     wm = world_mask(cam, size)
-    for kind in ("sky", "road", "dyn"):
+    for kind in ("sky", "road", "dyn", "semantic"):
         (RS / "masks" / kind / cam_name).mkdir(parents=True, exist_ok=True)
     state_p = RS / "masks" / "dyn" / cam_name / "state.json"
     state = json.loads(state_p.read_text()) if state_p.exists() and not overwrite else {"next_id": 1}
@@ -127,6 +128,7 @@ def segment_camera(cam_name, frames, size, seg, overwrite=False):
         atomic_imwrite(out_path("sky", cam_name, n), sky.astype(np.uint8) * 255)
         atomic_imwrite(out_path("road", cam_name, n), road.astype(np.uint8) * 255)
         atomic_imwrite(out_path("dyn", cam_name, n), ids)
+        atomic_imwrite(out_path("semantic", cam_name, n), np.where(wm, sem, 255).astype(np.uint8))
         atomic_write_text(state_p, json.dumps(state))
         atomic_write_text(out_path("dyn", cam_name, n, "json"), json.dumps(info))  # last: marks the frame done
         prev = cur

@@ -32,6 +32,9 @@ uniform float panoBlend;
 uniform float envFloor;
 uniform float envMap;
 uniform float mapBias;
+// a sky measured from the photographs (pipeline/lite/sky.py): graded like the photographed sky (white balance and
+// saturation, no S-curve, which brightened a flat overcast by 10 %)
+uniform float mapPhoto;
 // photographed sky (photo layers): up to four knots' skies blended by weight, in the photo frame (rotated by
 // photoYaw = cos, sin of the frame's yaw back), graded like the splats
 uniform sampler2D photo0;
@@ -40,6 +43,7 @@ uniform sampler2D photo2;
 uniform sampler2D photo3;
 uniform vec4 photoW;
 uniform float photoAmt;
+uniform float photoChroma;
 uniform vec2 photoElev;
 uniform vec2 photoYaw;
 // the car's environment only (CarEnvironment): the latest captured frame, projected back onto the directions it
@@ -79,7 +83,8 @@ void main() {
     float u = 0.5 - atan(d.y, d.x) / (2.0 * PI);
     float v = 0.5 + asin(clamp(d.z, -1.0, 1.0)) / PI;
     // a soft, mip-blurred read, graded like the splats (same cameras, same cast)
-    vec3 pano = rsGrade(texture2D(map, vec2(u, max(v, 0.505)), mapBias).rgb, gradeA, gradeB);
+    vec3 raw = texture2D(map, vec2(u, max(v, 0.505)), mapBias).rgb;
+    vec3 pano = mapPhoto > 0.5 ? rsGradePhoto(raw, gradeA, gradeB, gradeA.w) : rsGrade(raw, gradeA, gradeB);
     col = mix(proc, pano, panoBlend);
   }
   // the car's environment: never darker than the procedural sky
@@ -105,9 +110,10 @@ void main() {
     if (photoW.y > 0.0) ps += photoW.y * texture2D(photo1, uv).rgb;
     if (photoW.z > 0.0) ps += photoW.z * texture2D(photo2, uv).rgb;
     if (photoW.w > 0.0) ps += photoW.w * texture2D(photo3, uv).rgb;
-    // the full white balance (its tint is the camera's cast) and about half the chroma: a pale overcast, not teal
+    // the full white balance (its tint is the camera's cast) and about half the chroma: a pale overcast, not teal;
+    // with a scene grade (V14 grade.json) the sky's own measured gains and its full chroma (photoChroma 1)
     vec3 pg = rsGradePhoto(ps, gradeA, gradeB, gradeA.w);
-    pg = mix(vec3(dot(pg, vec3(0.2126, 0.7152, 0.0722))), pg, mix(1.0, 0.55, gradeA.w));
+    pg = mix(vec3(dot(pg, vec3(0.2126, 0.7152, 0.0722))), pg, mix(1.0, photoChroma, gradeA.w));
     col = mix(col, pg, photoAmt);
   }
   if (capAmt > 0.0 && d.z > -0.08) {
@@ -173,12 +179,14 @@ export class Sky {
         envFloor: { value: 0 },
         envMap: { value: 0 },
         mapBias: { value: 2.5 },
+        mapPhoto: { value: 0 },
         photo0: { value: null },
         photo1: { value: null },
         photo2: { value: null },
         photo3: { value: null },
         photoW: { value: new THREE.Vector4() },
         photoAmt: { value: 0 },
+        photoChroma: { value: 0.55 },
         photoElev: { value: new THREE.Vector2(-9, 64) },
         photoYaw: { value: new THREE.Vector2(1, 0) },
         cap: { value: null },
@@ -206,16 +214,18 @@ export class Sky {
     this.material.uniforms.panoBlend.value = 1;
     this.material.uniforms.envMap.value = 0;
     this.material.uniforms.mapBias.value = 2.5;
+    this.material.uniforms.mapPhoto.value = 0;
     this.panoStats = null;
     this.environment = null;
     this.horizon.copy(Sky.PROC_HORIZON);
     if (envUrl) {
       try {
-        const env = (await (await fetch(envUrl)).json()) as { map: string; horizon: [number, number, number] };
+        const env = (await (await fetch(envUrl)).json()) as { map: string; horizon: [number, number, number]; format?: string };
         this.material.uniforms.map.value = await loadMap(new URL(env.map, envUrl).href);
         this.material.uniforms.useMap.value = 1;
         this.material.uniforms.envMap.value = 1;
         this.material.uniforms.mapBias.value = 0;
+        this.material.uniforms.mapPhoto.value = env.format === "dashsplat-sky" ? 1 : 0;
         this.horizon.setRGB(env.horizon[0] / 255, env.horizon[1] / 255, env.horizon[2] / 255);
         this.environment = env;
         return;
@@ -261,8 +271,14 @@ export class Sky {
     const w = this.panoWeight;
     return w > 0 ? Sky.PROC_HORIZON.clone().lerp(grade(this.horizon), w) : Sky.PROC_HORIZON.clone();
   }
+  /** V14: the sky's white balance relative to the scene's (grade.json sky_gains / gains): overcast cloud is not a
+   *  grey card, and the front lens's sky differs from the other lenses' less than its road does */
+  skyRel: [number, number, number] | null = null;
   setGrade(a: THREE.Vector4, b: THREE.Vector4) {
-    (this.material.uniforms.gradeA.value as THREE.Vector4).copy(a);
+    const A = this.material.uniforms.gradeA.value as THREE.Vector4;
+    A.copy(a);
+    if (this.skyRel) A.set(a.x * this.skyRel[0], a.y * this.skyRel[1], a.z * this.skyRel[2], a.w);
+    this.material.uniforms.photoChroma.value = this.skyRel ? 1 : 0.55;
     (this.material.uniforms.gradeB.value as THREE.Vector4).copy(b);
   }
 

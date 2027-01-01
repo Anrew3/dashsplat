@@ -50,7 +50,7 @@ function fisheye(w: number, h: number, hfovDeg: number, vfovDeg: number): number
 }
 
 /** Fallback rig shaped like the real calibration (scenes/<name>/rig.json wins when present). */
-export function defaultRig(): RigJson {
+export function defaultRig(profile: "hw4" | "hw3" = "hw4"): RigJson {
   const cam = (w: number, h: number, hf: number, vf: number, p: [number, number, number], yaw: number, pitch: number): RigCamera => ({
     model: "OPENCV_FISHEYE",
     width: w,
@@ -58,6 +58,17 @@ export function defaultRig(): RigJson {
     params: fisheye(w, h, hf, vf),
     T_ego_cam: poseFromYawPitch(p, yaw, pitch),
   });
+  if (profile === "hw3") {
+    // HW3: four 1280x960 cameras, no pillars. Approximate FOVs/mounts (synthetic fixture values), not calibrated.
+    return {
+      cameras: {
+        front: cam(1280, 960, 50, 38, [1.7, 0.0, 1.25], 0, 0),
+        back: cam(1280, 960, 130, 98, [-1.0, 0.0, 1.05], 180, -10),
+        left_repeater: cam(1280, 960, 100, 76, [2.0, 0.95, 0.95], 142, -5),
+        right_repeater: cam(1280, 960, 100, 76, [2.0, -0.95, 0.95], -142, -5),
+      },
+    };
+  }
   return {
     cameras: {
       front: cam(2896, 1876, 46, 29, [1.72, 0.04, 1.3], 0, 0),

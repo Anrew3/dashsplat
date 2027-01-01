@@ -7,17 +7,17 @@ import { decodePly, decodeRsb, isRsb, type Decoded } from "./tileCodec";
 /** ground-layer splats to leave out (phones: where the textured ground is opaque they are hidden anyway): cells of
  *  `cell` metres from (x0, y0), nx by ny; op 1 = the atlas is opaque there, z = its mesh height */
 export type GroundFilter = { x0: number; y0: number; cell: number; nx: number; ny: number; op: Uint8Array; z: Float32Array; tol: number };
-export type TileRequest = { id: string; url: string; texWidth: number; filter?: GroundFilter };
+export type TileRequest = { id: string; url: string; texWidth: number; filter?: GroundFilter; tint?: boolean };
 export type TileResult = Decoded & { id: string; bytes: number; ms: number };
 
 self.onmessage = async (ev: MessageEvent<TileRequest>) => {
-  const { id, url, texWidth, filter } = ev.data;
+  const { id, url, texWidth, filter, tint } = ev.data;
   const t0 = performance.now();
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     const buf = await res.arrayBuffer();
-    const r = isRsb(buf) ? decodeRsb(buf, texWidth) : decodePly(buf, texWidth);
+    const r = isRsb(buf) ? decodeRsb(buf, texWidth) : decodePly(buf, texWidth, !!tint);
     if (filter) r.count = dropUnderAtlas(r, filter);
     const out: TileResult = { id, ...r, bytes: buf.byteLength, ms: performance.now() - t0 };
     (self as unknown as Worker).postMessage({ ok: true, result: out }, [r.extA.buffer, r.extB.buffer, r.times.buffer]);

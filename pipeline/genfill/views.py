@@ -38,6 +38,7 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
+from pipeline.common.cameras import HW4_ORDER_DEPTH, profile_of, ordered
 from pipeline.common.rig import load_rig, Trajectory, T_world_cam, undistort_maps
 from pipeline.photo.model import Photometry
 from pipeline.road.scene import reader
@@ -46,7 +47,7 @@ RS = Path(os.environ.get("RS", Path.home() / "dev/reality-splat")).resolve()
 START, END = 85.0, 140.0
 REAL_SIZE = (1024, 576)
 CHASE_SIZE = (1408, 896)
-CAMS = ["front", "back", "left_pillar", "right_pillar", "left_repeater", "right_repeater"]
+CAMS = list(HW4_ORDER_DEPTH)  # narrowed to the rig below (HW3 has no pillars)
 FOV = {"front": 44.0, "back": 83.0}  # horizontal degrees, others 80 (as pipeline/stitch)
 BANDS = 8
 BG = np.array([22, 26, 30], "f")
@@ -54,6 +55,8 @@ CHASE = dict(dist=16.2, elev=16.9, tilt=5.3, pan=0.0, pivot_x=1.45, pivot_z=0.8,
 KINDS = {"mid": 0.0, "orb-60": -60.0, "orb-30": -30.0, "orb+30": 30.0, "orb+60": 60.0}
 SPLIT = RS / "work/stitch/views-85-140/manifest.json"
 rig = load_rig(RS / "calib/rig.json")
+if profile_of(rig) == "hw3":
+    CAMS = ordered(rig, CAMS)
 cv.setNumThreads(2)
 
 
@@ -111,7 +114,7 @@ def photo(c, n, size):
     """Undistorted, photometry-corrected RGB uint8 photo on the camera's pinhole design."""
     C = rig[c]
     im = cv.imread(str(RS / "data/drive/frames" / c / f"{n:06d}.jpg"),
-                   cv.IMREAD_REDUCED_COLOR_2 if c == "front" else cv.IMREAD_COLOR)
+                   cv.IMREAD_REDUCED_COLOR_2 if C.width >= 2000 else cv.IMREAD_COLOR)  # HW4 front is 2896 wide, read at half; others/HW3 native
     assert im is not None, (c, n)
     rgb = np.clip(photometry().apply(c, n, im[:, :, ::-1].astype("f")), 0, 255).astype("B")
     K, mx, my, valid, _ = design(c, size)

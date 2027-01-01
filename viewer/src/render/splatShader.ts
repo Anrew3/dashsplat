@@ -12,8 +12,9 @@ export { MOVER_SHADOW_GLSL };
 
 export const TIME_TEX_WIDTH = 2048;
 
-/** generative: a pre-rendered video of the chase view where there is one (render/generative.ts), live splats elsewhere */
-export type ViewMode = "live" | "stitched" | "memory" | "generative";
+/** generative: a pre-rendered video of the chase view where there is one (render/generative.ts), live splats elsewhere;
+ *  clean: no splats, the semantic map drawn as geometry (render/semanticLayer.ts) over the textured ground */
+export type ViewMode = "live" | "stitched" | "memory" | "generative" | "clean" | "real";
 
 /** Uniforms shared by every tile. */
 export class SplatGlobals {
@@ -32,6 +33,8 @@ export class SplatGlobals {
   readonly fogColor = dyno.dynoVec3(new THREE.Vector3(0.78, 0.81, 0.83));
   /** car pose for the night lights: x, y, cos yaw, sin yaw */
   readonly car = dyno.dynoVec4(new THREE.Vector4(0, 0, 1, 0));
+  /** ego car's own box in its frame (x0, x1, half width, height above the road): splats centred inside give way; z 0 = off */
+  readonly egoCull = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
   /** x headlights 0..1, y tail / brake glow 0..1, z car height */
   readonly lights = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
   /** xyz white-balance gains, w "Natural" grade amount 0..1 (0 = camera colours) */
@@ -63,10 +66,17 @@ export class SplatGlobals {
   })();
   readonly atlasCoverage = dyno.dynoSampler2D(this.atlasCoverageTexture, "atlasCov");
   readonly atlasInfo = dyno.dynoVec4(new THREE.Vector4(0, 0, 1, 0));
+  /** Live road compositing (docs: viewer/README.md "Live road"): x 1 = splats near the atlas give way more widely
+   *  (b): y how far above the mesh a ground-layer splat still gives way, z the same for non-ground splats, w how far
+   *  below the mesh they give way */
+  readonly atlasHide = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
   readonly moverInfo = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
   /** director looks (?director=, render/director.ts): x 0 none, 1 points, 2 depth, 3 height; y amount 0..1;
    *  z a point's size (radians per metre of distance); w the ground height under the car */
   readonly director = dyno.dynoVec4(new THREE.Vector4(0, 0, 3.2e-4, 0));
+  /** tree crowns from above (render/canopy.ts): x 0..1 how far crown splats (canopy bit of the time texel) give way
+   *  to the crown impostor as the camera looks down; y 1 = ?canopy=debug (class colours) */
+  readonly topView = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
   /** the camera's position (director looks) */
   readonly camPos = dyno.dynoVec4(new THREE.Vector4(0, 0, 0, 0));
 }
@@ -243,6 +253,7 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         loadFocus: "vec4",
         fogColor: "vec3",
         car: "vec4",
+        egoCull: "vec4",
         lights: "vec4",
         grade: "vec4",
         grade2: "vec4",
@@ -251,8 +262,10 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         moverInfo: "vec4",
         atlasCov: "sampler2D",
         atlasInfo: "vec4",
+        atlasHide: "vec4",
         director: "vec4",
         camPos: "vec4",
+        topView: "vec4",
       },
       outTypes: { gsplat: dyno.Gsplat },
       inputs: {
@@ -268,6 +281,7 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         loadFocus: G.loadFocus,
         fogColor: G.fogColor,
         car: G.car,
+        egoCull: G.egoCull,
         lights: G.lights,
         grade: G.grade,
         grade2: G.grade2,
@@ -276,8 +290,10 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
         moverInfo: G.moverInfo,
         atlasCov: G.atlasCoverage,
         atlasInfo: G.atlasInfo,
+        atlasHide: G.atlasHide,
         director: G.director,
         camPos: G.camPos,
+        topView: G.topView,
       },
       globals: () => [
         dyno.defineGsplat,
@@ -327,15 +343,34 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
             // splat lies within the tolerance of the mesh (bilinear coverage, so the hand-over is soft; kept
             // through transparent texels, while tiles stream and outside the atlas)
             vec4 GA = ${i.atlasInfo};
-            if (GA.w > 0.0 && ${i.obj}.z < 0.5 && ${i.obj}.w < 0.5) {
+            if (GA.w > 0.0 && ${i.obj}.w < 0.5) {
               vec2 auv = (c.xy - GA.xy) / GA.z;
               if (auv.x > 0.0 && auv.y > 0.0 && auv.x < 1.0 && auv.y < 1.0) {
                 vec4 cv = texture(${i.atlasCov}, auv);
-                if (abs(c.z - cv.g) < GA.w) alpha *= 1.0 - smoothstep(0.55, 0.95, cv.r);
+                float dz = c.z - cv.g;
+                vec4 AH = ${i.atlasHide};
+                float cut = 0.0;
+                if (${i.obj}.z < 0.5) {
+                  if (abs(dz) < GA.w) cut = 1.0;
+                  else if (AH.x > 0.5) cut = (1.0 - smoothstep(AH.y - 0.15, AH.y, dz)) * step(-AH.w, dz);
+                } else if (AH.x > 0.5) {
+                  cut = (1.0 - smoothstep(AH.z - 0.1, AH.z, dz)) * step(-AH.w, dz);
+                }
+                alpha *= 1.0 - cut * smoothstep(0.55, 0.95, cv.r);
               }
             }
+            // tree crowns seen from above: the crown splats give way to the impostor (render/canopy.ts)
+            if (${i.topView}.x > 0.0 && ((tw.w >> 24) & 1u) == 1u) alpha *= 1.0 - ${i.topView}.x;
             // clean vehicles: the static splats' leftovers of a vehicle give way inside its box
             if (${i.moverInfo}.y > 0.5 && ${i.obj}.w < 0.5 && alpha > 0.002) alpha *= rsVehicleCull(${i.moverTex}, ${i.moverInfo}.x, c);
+            if (${i.egoCull}.z > 0.0 && ${i.obj}.w < 0.5) {
+              vec4 EC = ${i.egoCull};
+              vec2 ed = c.xy - ${i.car}.xy;
+              float ex = ed.x * ${i.car}.z + ed.y * ${i.car}.w;
+              float ey = -ed.x * ${i.car}.w + ed.y * ${i.car}.z;
+              float em = min(2.5 * max(${g}.scales.x, max(${g}.scales.y, ${g}.scales.z)), 1.2);
+              if (ex > EC.x - em && ex < EC.y + em && abs(ey) < EC.z + em && c.z - ${i.lights}.z < EC.w) alpha = 0.0;
+            }
             if (!alive || alpha <= 0.002) {
               ${g}.flags = ${g}.flags & ~GSPLAT_FLAG_ACTIVE;
             } else {
@@ -391,11 +426,14 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
               // far-field streaks: cap the elongation of distant splats
               vec3 s = ${g}.scales;
               float far = smoothstep(45.0, 100.0, dH);
-              if (far > 0.0) {
+              // and, looking down, of every splat: splats fitted from road level are stretched along the cameras'
+              // rays (grass, kerbs, far facades), which from above reads as radial streaks
+              float tv = ${i.topView}.x;
+              if (far > 0.0 || tv > 0.0) {
                 float mx = max(s.x, max(s.y, s.z));
                 float mn = min(s.x, min(s.y, s.z));
                 float md = s.x + s.y + s.z - mx - mn;
-                s = min(s, vec3(md * mix(8.0, 2.2, far)));
+                s = min(s, vec3(md * min(mix(8.0, 2.2, far), mix(1e4, 2.5, tv))));
               }
               float a = ${g}.rgba.a * alpha;
               s *= sc;
@@ -413,6 +451,11 @@ export function makeTimeModifier(G: SplatGlobals, U: TileUniforms) {
                   vec3 ramp = DR.x < 2.5 ? rsDepthRamp(clamp((dc - 4.0) / 110.0, 0.0, 1.0)) : rsHeightRamp(c.z - DR.w);
                   rgb = mix(rgb, ramp * (0.55 + 0.9 * lum), DR.y);
                 }
+              }
+              if (${i.topView}.y > 0.5) {
+                // ?canopy=debug: crown splats magenta, other vegetation yellow, terrain cyan, unlabelled grey
+                uint cl = (tw.w >> 16) & 255u;
+                rgb = ((tw.w >> 24) & 1u) == 1u ? vec3(1.0, 0.0, 1.0) : cl == 9u ? vec3(1.0, 1.0, 0.0) : cl == 10u ? vec3(0.0, 1.0, 1.0) : cl == 0u ? vec3(0.5) : rgb * 0.4;
               }
               ${g}.rgba = vec4(rgb, a);
               ${g}.scales = s;

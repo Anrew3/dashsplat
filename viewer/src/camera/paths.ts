@@ -10,7 +10,7 @@
 //   { "kind": "spline", "frame": "car", "keys": [{ "t": 300, "pos": [-8, 3, 2], "look": [1.4, 0, 0.8], "fov": 40 }, ...] }
 //        a smooth path (Catmull-Rom) through keyframes, in the car's frame (x forward, y left, z up, metres from
 //        the rear axle on the ground) or the world's; "reach": 320 streams and hazes round the look point instead
-//        of the car (a view detached from it)
+//        of the car (a view detached from it); "linear": true skips the soft start and stop (tools/demo.ts tours)
 //   { "kind": "map", "height": 260, "fov": 40, "northUp": false }
 //        locked top-down view following the car
 
@@ -22,7 +22,7 @@ export type CamPath =
   | { kind: "chase" }
   | { kind: "orbit"; radius: number; height: number; deg0: number; degPerSec: number; t0: number; fov?: number; lookZ?: number }
   | { kind: "crane"; t0: number; up: number; hold: number; down: number; height?: number; fov?: number }
-  | { kind: "spline"; frame?: "car" | "world"; keys: PathKey[]; reach?: number }
+  | { kind: "spline"; frame?: "car" | "world"; keys: PathKey[]; reach?: number; linear?: boolean }
   | { kind: "map"; height: number; fov?: number; northUp?: boolean };
 
 const D2R = Math.PI / 180;
@@ -114,7 +114,7 @@ export function applyPath(path: CamPath, cam: THREE.PerspectiveCamera, T: number
       const Lk = (key: PathKey) => (path.frame === "world" ? new THREE.Vector3(...(key.look as [number, number, number])) : toWorld(p, key.look));
       // path time: starts and stops softly (velocity ramps over the first and last 15 %), constant in between
       const tA = k[0].t, tB = k[k.length - 1].t;
-      const tau = tB > tA ? tA + (tB - tA) * ramp((T - tA) / (tB - tA), 0.15) : tA;
+      const tau = path.linear ? T : tB > tA ? tA + (tB - tA) * ramp((T - tA) / (tB - tA), 0.15) : tA;
       let i = 0;
       while (i < k.length - 2 && tau >= k[i + 1].t) i++;
       const a = k[Math.max(0, i - 1)], b = k[i], c2 = k[Math.min(k.length - 1, i + 1)], d = k[Math.min(k.length - 1, i + 2)];

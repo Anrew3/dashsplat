@@ -19,7 +19,15 @@ import av, cv2, json, math, os, struct, sys, glob, collections
 import numpy as np
 from concurrent.futures import ProcessPoolExecutor
 
-CAMS = ['front', 'back', 'left_repeater', 'right_repeater', 'left_pillar', 'right_pillar']
+try:
+    from pipeline.common.cameras import HW4_CAMS, HW3_CAMS, profile_of
+except ImportError:  # run as a script from pipeline/ingest
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    from pipeline.common.cameras import HW4_CAMS, HW3_CAMS, profile_of
+
+CAMS = list(HW4_CAMS)  # HW4 set; main() uses discover_cams() so HW3 (no pillars) also works
+# SEI protobuf field 1. Unknown values only warn: the field layout below is what we have verified.
+KNOWN_SEI_VERSIONS = frozenset({1})
 NAMES = {1: 'ver', 2: 'gear', 3: 'seq', 4: 'speed', 5: 'accel_pedal', 6: 'steer', 7: 'blink_l',
          8: 'blink_r', 9: 'brake', 10: 'ap', 11: 'lat', 12: 'lon', 13: 'heading',
          14: 'ax', 15: 'ay', 16: 'az'}
@@ -76,6 +84,39 @@ def parse_packet(buf):
     return sei, has_slice
 
 
+def discover_cams(root, clips):
+    """Camera names present in every clip, in ingest order. Accepts exactly the HW4 or HW3 set.
+
+    A missing pillar used to crash at av.open; now the set is checked up front with a clear message.
+    """
+    per = {}
+    for clip in clips:
+        per[clip] = [c for c in HW4_CAMS if os.path.exists(os.path.join(root, 'clips', clip, f'{clip}-{c}.mp4'))]
+    sets = {tuple(v) for v in per.values()}
+    if len(sets) != 1:
+        raise SystemExit('ingest: clips have different camera sets: ' + '; '.join(f'{k}: {v}' for k, v in per.items()))
+    cams = list(sets.pop()) if sets else []
+    if profile_of(cams) is None:
+        raise SystemExit(f'ingest: found cameras {cams}; need the full HW4 set {HW4_CAMS} or the HW3 set {HW3_CAMS}')
+    return cams
+
+
+def check_sei(raw, cams):
+    """Log the SEI versions seen per camera and warn on unknown ones; fail clearly when there is none."""
+    seen = collections.Counter(r['ver'] for c in cams for r in raw[c] if 'ver' in r)
+    if not any('seq' in r and 'lat' in r for r in raw['front']):
+        raise SystemExit(
+            'ingest: the front clips carry no Tesla SEI telemetry (seq/lat/lon/speed/heading). This happens with '
+            're-encoded or HW3 footage. Provide the telemetry as a sidecar and build data/drive with '
+            'pipeline/ingest/hf_dataset.py (parquet telemetry adapter) instead; see docs/HW3.md.')
+    print('SEI versions seen:', dict(seen))
+    unknown = sorted(set(seen) - KNOWN_SEI_VERSIONS)
+    if unknown:
+        print(f'WARNING: unknown SEI version(s) {unknown} (known {sorted(KNOWN_SEI_VERSIONS)}); '
+              'field meanings may differ, check speed/heading/lat/lon', flush=True)
+    return dict(seen)
+
+
 def do_file(args):
     path, outdir, start_n, quality = args
     os.makedirs(outdir, exist_ok=True)
@@ -104,6 +145,7 @@ def do_file(args):
 def main(root):
     clips = sorted(os.path.basename(p) for p in glob.glob(os.path.join(root, 'clips', '*')) if os.path.isdir(p))
     out = os.path.join(root, 'drive'); os.makedirs(out, exist_ok=True)
+    CAMS = discover_cams(root, clips)
     counts_path = os.path.join(out, 'raw_tables.json')
     if os.path.exists(counts_path) and '--force' not in sys.argv:
         raw = json.load(open(counts_path))
@@ -119,7 +161,8 @@ def main(root):
                 # running indices leave a gap where a packet yields no frame
                 jobs.append((path, os.path.join(out, 'frames', cam), n, 95)); n += cnt
         raw = {cam: [] for cam in CAMS}; sizes = {}
-        with ProcessPoolExecutor(12) as ex:
+        # RS_INGEST_WORKERS: pipeline/build sets 2 on a shared machine; 12 stays the default
+        with ProcessPoolExecutor(int(os.environ.get('RS_INGEST_WORKERS', '12'))) as ex:
             for path, rows, size, lost in ex.map(do_file, jobs):
                 clip = os.path.basename(os.path.dirname(path)); cam = os.path.basename(path)[len(clip) + 1:-4]
                 for r in rows: r['clip'] = clip
@@ -129,6 +172,7 @@ def main(root):
         raw['_sizes'] = sizes
         json.dump(raw, open(counts_path, 'w'))
     sizes = raw['_sizes']
+    sei_versions = check_sei(raw, CAMS)
 
     # ---- master clock from the front camera
     F = [r for r in raw['front'] if 'seq' in r and 'lat' in r]
@@ -183,7 +227,7 @@ def main(root):
         json.dump(rows, open(os.path.join(out, 'cams', cam + '.json'), 'w'))
         print(cam, 'frames', len(raw[cam]), 'with sei', len(rows), 't', round(rows[0]['t'], 3), round(rows[-1]['t'], 3))
     json.dump({'fps': fps, 'seq0': seq0, 'origin_lat': lat0, 'origin_lon': lon0, 'seq_offsets': offsets,
-               'sizes': sizes, 'cams': CAMS, 'clips': clips, 'duration_s': float(t[-1]),
+               'sizes': sizes, 'cams': CAMS, 'sei_versions': sei_versions, 'clips': clips, 'duration_s': float(t[-1]),
                'distance_m': float(np.sum(vm * dt))}, open(os.path.join(out, 'meta.json'), 'w'), indent=1)
     print('fps', fps, 'duration', t[-1], 'distance', np.sum(vm * dt), 'DR end', x[-1], y[-1], 'GPS end', gx[-1], gy[-1])
 

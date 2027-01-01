@@ -45,6 +45,8 @@ export type PhotoJson = {
   panoramas: Pano[];
   cutouts: Card[];
   movers: Record<string, Shard[]>;
+  /** layers on by default when the scene's own (lite backdrops: ["backdrop"], the measured sky stays) */
+  defaultLayers?: string[];
 };
 export type PhotoSwitches = { sky: boolean; backdrop: boolean; cutouts: boolean; movers: boolean };
 

@@ -20,15 +20,17 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rscommon import RS, atomic_write_text  # noqa: E402
+from rscommon import RS, CAMS, atomic_write_text  # noqa: E402
 
 PY = sys.executable
 D = RS / "pipeline" / "depth"
 M = RS / "pipeline" / "masks"
 STATUS = RS / "work" / "depth" / "produce_status.json"
-FRONT_SIDES = "front,left_pillar,right_pillar"
-REAR = "left_repeater,right_repeater,back"
-ALL = "front,left_pillar,right_pillar,left_repeater,right_repeater,back"
+# HW3 (no pillars): CAMS has four names, so FRONT_SIDES is just "front"
+_j = lambda names: ",".join(c for c in names if c in CAMS)
+FRONT_SIDES = _j(["front", "left_pillar", "right_pillar"])
+REAR = _j(["left_repeater", "right_repeater", "back"])
+ALL = _j(["front", "left_pillar", "right_pillar", "left_repeater", "right_repeater", "back"])
 END = 361.5
 
 

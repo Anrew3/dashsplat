@@ -10,6 +10,7 @@ from PIL import Image
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import maximum_flow, breadth_first_order
+from pipeline.common.cameras import HW4_ORDER_ATLAS, ordered
 from pipeline.common.rig import Trajectory, load_rig, frame_table
 from pipeline.photo.model import Photometry, basis
 from pipeline.road.geometry import ground_to_pixels
@@ -22,14 +23,7 @@ G = 8
 W = Path(os.getenv("GT_WORK", "work/groundtex"))
 OUT = Path(os.getenv("GT_OUT", "scene/stitched-opt-v4/ground"))
 ROAD = Path("scene/road-stitched-v2")
-CAMS = [
-    "front",
-    "left_pillar",
-    "right_pillar",
-    "back",
-    "left_repeater",
-    "right_repeater",
-]
+CAMS = HW4_ORDER_ATLAS  # HW4 order; schedule() drops cameras the rig does not have (HW3)
 cv.setNumThreads(1)
 
 
@@ -69,7 +63,7 @@ def schedule(t0, t1):
     arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(tr.p[:, :2], axis=0), axis=1))]
     ex = read("work/stitch-v2/exposures.json")
     rows = []
-    for cam in CAMS:
+    for cam in ordered(rig, CAMS):
         hold = {e["n"] for e in ex[cam] if e["hold"]}
         road = files(cam, "road")
         mov = files(cam, "remove")

@@ -64,7 +64,7 @@ const abbr = (s: string) => ABBR.reduce((a, [r, v]) => a.replace(r, v), s);
 const battery = (sMeters: number) => Math.round(BATTERY_START - (BATTERY_PER_KM * sMeters) / 1000);
 const battGlyph = (pct: number) => `<span class="batt"><span style="width:${Math.max(6, Math.min(100, pct))}%"></span></span>`;
 
-const MODE_LABEL: Record<ViewMode, string> = { live: "Live", stitched: "Stitched", memory: "Memory", generative: "Generative" };
+const MODE_LABEL: Record<ViewMode, string> = { live: "Live", stitched: "Stitched", memory: "Memory", generative: "Generative", clean: "Clean", real: "Real" };
 
 export class Hud {
   readonly root = el("div", "hud");
@@ -243,7 +243,7 @@ export class Hud {
 
   private renderTitles() {
     const label = this.mode === "live" && /stitch/i.test(this.sceneName) ? "Stitched" : MODE_LABEL[this.mode];
-    this.mTitle.textContent = `${this.city || "Drive"} · ${label}`;
+    this.mTitle.textContent = this.city ? `${this.city} · ${label}` : label;
     this.mSub.innerHTML = `<span class="m-dot"></span><span>${this.sceneName.toUpperCase()}</span>`;
   }
 
@@ -267,6 +267,8 @@ export class Hud {
     };
     const modes: [string, string][] = [["live", "Live"], ["stitched", "Stitched"], ["memory", "Memory"]];
     if (this.generative) modes.push(["generative", "Generative"]);
+    if (this.real) modes.push(["real", "Real"]);
+    if (this.clean) modes.push(["clean", "Clean"]);
     seg(section("Map"), modes, this.mode, (v) => this.ev.mode(v as ViewMode));
     if (this.generative && this.mode === "generative") {
       seg(section("Over the generated video"), [["auto", "Auto"], ["car", "Car + path"], ["path", "Path"], ["none", "Nothing"]], this.overlay, (v) => this.ev.overlay(v as Overlay));
@@ -339,6 +341,15 @@ export class Hud {
     this.generative = on;
     this.renderMenu();
   }
+  private clean = false;
+  /** the scene has a semantic map: offer the Clean mode */
+  private real = false;
+  /** the scene has a semantic map: offer the Clean mode (and Real, when it has photo-coloured surfaces) */
+  setClean(on: boolean, real = false) {
+    this.clean = on;
+    this.real = real;
+    this.renderMenu();
+  }
   private predicted = false;
   private predictedAvailable = false;
   setPredicted(on: boolean, available?: boolean) {
@@ -379,7 +390,8 @@ export class Hud {
     this.tripArrive.textContent = fmtClock(arrive);
     const end = this.street("end", drive.length);
     const st = this.street("start", 0);
-    this.city = st?.city || end?.city || "";
+    // drive.json `place` wins (empty hides it); without it only a real GPS track may name the city
+    this.city = drive.place !== undefined ? drive.place : drive.lat ? st?.city || end?.city || "" : "";
     this.tripDest.textContent = end ? abbr(end.road) : "End of recording";
     this.tripBatt.innerHTML = `${battGlyph(battery(drive.length))}<span>${battery(drive.length)}%</span>`;
     this.renderTitles();
@@ -390,6 +402,7 @@ export class Hud {
   /** street entry for a place on this drive, if the stored position agrees with the drive's own GPS */
   private street(kind: StreetEntry["kind"], s: number) {
     const d = this.drive;
+    if (!d?.lat) return undefined;   // no GPS: the stored street list belongs to another drive
     let best: StreetEntry | undefined;
     for (const e of this.streets) {
       if (e.kind !== kind || Math.abs(e.s - s) > 60) continue;

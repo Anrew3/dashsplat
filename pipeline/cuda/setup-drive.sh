@@ -24,6 +24,8 @@ PY
 grep -v '^torchvision==' pipeline/cuda/constraints-depth.txt >envs/depth-constraints.txt
 .venv/bin/pip install --no-cache-dir -c envs/ngc.txt -c envs/depth-constraints.txt 'numpy==1.26.4' 'opencv-python-headless==4.10.0.84' 'transformers==4.57.6' 'huggingface-hub<1' scipy pillow av einops timm hydra-core orjson natsort python-box plyfile trimesh e3nn evo pycolmap addict jaxtyping imageio sentencepiece protobuf matplotlib safetensors ninja
 .venv/bin/pip install --no-deps -e third_party/Depth-Anything-3
+# GPU-tier splat fit (pipeline/lite/splat_fit.py --device cuda): gsplat, CUDA kernels JIT-built on first use (~6 min)
+.venv/bin/pip install --no-cache-dir -c envs/ngc.txt -c pipeline/cuda/constraints-splat.txt jaxtyping rich && .venv/bin/pip install --no-deps gsplat==1.5.3
  envs/genfill/bin/pip install --no-cache-dir -c envs/ngc.txt -c pipeline/cuda/constraints-genfill.txt 'numpy==1.26.4' 'opencv-python-headless==4.10.0.84' scipy av pillow diffusers transformers peft huggingface-hub accelerate safetensors einops
 .venv/bin/python pipeline/cuda/drive_models.py
 cmake -S pipeline/calib -B work/calib/build -DCMAKE_BUILD_TYPE=Release; cmake --build work/calib/build -j4

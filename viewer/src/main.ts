@@ -15,8 +15,18 @@ import { Frustums } from "./render/frustums";
 import { Generative, type GeneratedJson, type Overlay } from "./render/generative";
 import { PhotoLayers, type PhotoSwitches } from "./render/photo";
 import { GroundAtlas } from "./render/groundAtlas";
+import { loadSemantics } from "./scene/semantics";
+import { loadMapData } from "./scene/mapdata";
+import { MapLayer } from "./render/mapLayer";
+import { resolveLive, type LiveConfig, LIVE_DEFAULT } from "./render/liveConfig";
+import { SemanticLayer } from "./render/semanticLayer";
+import { SurfaceLayer, loadSurface } from "./render/semanticSurface";
+import { TexMeshLayer } from "./render/texMesh";
+import { CanopyLayer, topViewFade } from "./render/canopy";
+import { InstanceLayer, cullReplaced, loadInstances } from "./render/instanceLayer";
 import { CarEnvironment } from "./render/environment";
-import { VEHICLE_OCCLUSION, VehicleKit } from "./render/vehicles";
+import { VEHICLE_GRADE, VEHICLE_OCCLUSION, VehicleKit } from "./render/vehicles";
+import { VehicleCatalog } from "./render/vehicleCatalog";
 import { applyPath, parsePath, type CamPath } from "./camera/paths";
 import { Director } from "./render/director";
 import { CameraController, type CamMode } from "./camera/controller";
@@ -88,6 +98,21 @@ class App {
   /** the textured ground (ground/ground.json), and whether it is shown (?ground=0 or the menu for the splat ground) */
   private atlas?: GroundAtlas;
   private groundOn = params.get("ground") !== "0";
+  /** how Live composites the photo ground with the splats, and whether it draws instances (render/liveConfig.ts) */
+  private live: LiveConfig = LIVE_DEFAULT;
+  /** Clean mode's layers from the scene's semantic map (semantics/semantics.json), when it has one */
+  private semantics?: SemanticLayer;
+  /** reconstructed poles / signs / lights / trees (N9); drawn in Clean and Real, and in Live / Memory unless ?instances=clean */
+  private instLayer?: InstanceLayer;
+  /** OSM / Overture / USGS map data as muted background fill where nothing was observed (mapdata/, N8; ?map=0 hides it) */
+  private mapLayer?: MapLayer;
+  /** smooth surfaces of the semantic map (semantics/surface.json, N7) and whether the Real look (photo colours) is on */
+  private surface?: SurfaceLayer;
+  /** photo-textured curbs and facades (texmesh/texmesh.json, pipeline/lite/texmesh.py) */
+  private texMesh?: TexMeshLayer | null;
+  /** tree crowns from above (render/canopy.ts; predicted), crossfaded with the crown splats by camera pitch */
+  private canopy?: CanopyLayer | null;
+  private realLook = false;
   private carDz = 0;
   private groundFilterOn = false;
   /** director looks for captured shots (?director=; render/director.ts), null on the normal page */
@@ -197,6 +222,11 @@ class App {
     void this.car.ready.then(() => {
       if (!this.car.model) return;
       this.vehicleKit = new VehicleKit(this.car.model);
+      // photo-textured vehicles are graded like the splats
+      VEHICLE_GRADE.a.value = this.G.grade.value;
+      VEHICLE_GRADE.b.value = this.G.grade2.value;
+      // curated vehicle models by body type, when the manifest lists any downloaded ones (else nothing changes)
+      void VehicleCatalog.load("/models/vehicles").then((c) => { this.vehicleKit!.catalog = c; }).catch(() => {});
       if (this.objects) this.objects.kit = this.vehicleKit;
       // compile the vehicles' shaders now (one of each body), so the first car to appear does not stall a frame
       const kit = this.vehicleKit;
@@ -245,7 +275,7 @@ class App {
       vehicles: (clean) => {
         this.cleanVehicles = clean;
         localStorage.setItem("rs-vehicles", clean ? "clean" : "scanned");
-        this.objects?.setClean(clean);
+        this.objects?.setClean(clean || this.mode === "clean");
         this.hud.setVehicles(this.objects ? clean : null);
       },
       ground: (on) => {
@@ -295,7 +325,7 @@ class App {
     this.hud.setCamMode("chase", "");
     if (params.get("night") === "1") this.toggleNight(true);
     if (params.get("paused") === "1") this.setPlaying(false);
-    if (["memory", "stitched", "generative"].includes(params.get("mode") ?? "")) this.setMode(params.get("mode") as ViewMode);
+    if (["memory", "stitched", "generative", "clean", "real"].includes(params.get("mode") ?? "")) this.setMode(params.get("mode") as ViewMode);
     this.hud.setOverlay(this.overlay);
     if (params.get("cam")) this.ctl.setMode(params.get("cam") as CamMode);
     if (params.get("orbit")) {
@@ -367,6 +397,8 @@ class App {
     else if (k === "m" || k === "M") this.setMode(this.mode === "memory" ? "live" : "memory");
     else if (k === "l" || k === "L") this.setMode("live");
     else if (k === "k" || k === "K") this.setMode("stitched");
+    else if ((k === "c" || k === "C") && (this.semantics || this.surface)) this.setMode(this.mode === "clean" && !this.realLook ? "live" : "clean");
+    else if ((k === "r" || k === "R") && this.surface) this.setMode(this.mode === "clean" && this.realLook ? "live" : "real");
     else if (k === "n" || k === "N") this.toggleNight();
     else if (k === "f" || k === "F") this.hud.toggleStats();
     else if (k === "Escape") this.ctl.setMode("chase");
@@ -408,8 +440,14 @@ class App {
     this.hud.setRate(r);
   }
   private setMode(m: ViewMode) {
+    // Real is Clean with the surface in photo colours
+    this.realLook = m === "real";
+    if (m === "real") m = "clean";
+    this.surface?.setLook(this.realLook ? "real" : "clean");
     this.mode = m;
-    this.hud.setMode(m);
+    // Clean mode always draws the clean vehicle models
+    this.objects?.setClean(m === "clean" || this.cleanVehicles);
+    this.hud.setMode(this.realLook ? "real" : m);
     this.dirtyParams = true;
     this.planTiles(true);
   }
@@ -436,7 +474,7 @@ class App {
     ]);
     // compact tile cache (tools/build-tile-cache.ts), only worth probing when there are tiles; it also records
     // whether the scene has objects.json, which saves a 404 on scenes without movers
-    const rsb = map?.tiles?.length ? await fetchJson<RsbIndex & { objects?: boolean; generated?: boolean; photo?: boolean; ground?: boolean }>(base + "rsb/index.json") : null;
+    const rsb = map?.tiles?.length ? await fetchJson<RsbIndex & { objects?: boolean; generated?: boolean; photo?: boolean; ground?: boolean; semantics?: boolean }>(base + "rsb/index.json") : null;
     const [objectsJson, generated] = await Promise.all([
       !rsb || rsb.objects ? fetchJson<ObjectsJson>(base + "objects.json") : null,
       // ?generated=<url of a generated.json> tries a clip on any scene before it is attached (files relative to it)
@@ -465,6 +503,33 @@ class App {
       this.atlas.dispose();
       this.atlas = undefined;
     }
+    if (this.surface) {
+      this.scene.remove(this.surface.group);
+      this.surface.dispose();
+      this.surface = undefined;
+    }
+    if (this.texMesh) this.scene.remove(this.texMesh.group);
+    this.texMesh?.dispose();
+    this.texMesh = undefined;
+    if (this.canopy) this.scene.remove(this.canopy.group);
+    this.canopy?.dispose();
+    this.canopy = undefined;
+    this.G.topView.value.x = 0;
+    if (this.instLayer) {
+      this.scene.remove(this.instLayer.group);
+      this.instLayer = undefined;
+    }
+    if (this.semantics) {
+      this.scene.remove(this.semantics.group);
+      this.semantics.dispose();
+      this.semantics = undefined;
+    }
+    if (this.mapLayer) {
+      this.scene.remove(this.mapLayer.group);
+      this.mapLayer.dispose();
+      this.mapLayer = undefined;
+      this.apron.mesh.visible = true;
+    }
     if (this.photo) {
       this.scene.remove(this.photo.group, this.photo.backdrop);
       this.photo.dispose();
@@ -484,11 +549,23 @@ class App {
     this.scene.add(this.path.ribbon, this.path.chevrons, this.path.route);
     this.hud.setDrive(drive, turns, speedLimits(drive));
     const at = (p?: string | null) => (p ? new URL(p, new URL(base, location.href)).href : null);
-    await this.sky.loadPanorama(at(map?.sky), at(map?.environment));
+    // the sky measured from the photographs (pipeline/lite/sky.py, <scene>/sky.json: environment-map form) when there
+    // is no environment map; ?skyModel=0 keeps the procedural sky and cloud deck
+    let envUrl = at(map?.environment);
+    if (!envUrl && params.get("skyModel") !== "0" && (!rsb || (rsb as { sky?: boolean }).sky !== false)) {
+      const sm = await fetchJson<{ format?: string; map?: string }>(base + "sky.json");
+      if (sm?.format === "dashsplat-sky" && sm.map) envUrl = at("sky.json");
+    }
+    await this.sky.loadPanorama(at(map?.sky), envUrl);
     this.envKey = "";
     // white balance for the Natural grade: from the tile cache, from an earlier visit, or estimated live
     this.sceneKey = `${base}:${map?.tiles?.reduce((a, t) => a + t.count, 0) ?? 0}`;
-    this.wb = (rsb as (RsbIndex & { grade?: WhiteBalance }) | null)?.grade ?? JSON.parse(localStorage.getItem("rs-wb:" + this.sceneKey) ?? "null");
+    // V14: the scene's own grade (pipeline/lite/scene_grade.py, <scene>/grade.json): the front lens's road (the colour
+    // the photo layers are drawn in) mapped to the six lenses' consensus road; ?wbLive=1 ignores it
+    const sg = params.get("wbLive") === "1" ? null : await fetchJson<{ format?: string; gains?: [number, number, number]; sky_gains?: [number, number, number]; road?: [number, number, number]; samples?: number }>(base + "grade.json");
+    this.sky.skyRel = sg?.format === "dashsplat-grade" && sg.gains && sg.sky_gains ? [0, 1, 2].map((i) => sg.sky_gains![i] / sg.gains![i]) as [number, number, number] : null;
+    const sceneWb: WhiteBalance | null = sg?.format === "dashsplat-grade" && sg.gains && sg.road ? { gains: sg.gains, road: sg.road, samples: sg.samples ?? 0 } : null;
+    this.wb = sceneWb ?? (rsb as (RsbIndex & { grade?: WhiteBalance }) | null)?.grade ?? JSON.parse(localStorage.getItem("rs-wb:" + this.sceneKey) ?? "null");
     this.roadSampler = this.wb ? null : new RoadColour(new PathIndex(drive.x, drive.y, drive.z));
     this.G.grade2.value.set(GRADE2[0], GRADE2[1], GRADE2[2], GRADE2[3]);
     this.applyWhiteBalance();
@@ -498,6 +575,8 @@ class App {
         workers: MOBILE ? 2 : 3,
         maxSplats: MOBILE ? 1_800_000 : 6_000_000,
         cacheBytes: MOBILE ? 80e6 : 450e6,
+        // ?gen=1: tint loop-inferred splats (pipeline/lite/LOOP.md): amber predicted, magenta generated
+        tintProvenance: params.get("gen") === "1",
       }, rsb);
       this.scene.add(this.tiles.group);
       this.tiles.onInstall = (d) => this.sampleRoad(d);
@@ -509,7 +588,7 @@ class App {
     }
     if (objectsJson?.objects?.length) {
       this.objects = new ObjectManager(base, objectsJson, this.G);
-      this.objects.setClean(this.cleanVehicles);
+      this.objects.setClean(this.cleanVehicles || this.mode === "clean");
       this.objects.kit = this.vehicleKit;
       this.objects.groundAt = (x, y) => this.atlas?.surfaceAt(x, y) ?? null;
       this.scene.add(this.objects.group, this.objects.vehicles);
@@ -520,16 +599,61 @@ class App {
       this.gen = new Generative(gp ? new URL(".", new URL(gp, location.href)).href : base, generated);
       this.gen.predicted = params.get("predicted") === "1";
     }
-    const atlas = !rsb || rsb.ground !== false ? await GroundAtlas.load(base, this.G, this.renderer.capabilities.getMaxAnisotropy()) : null;
+    const atlas = !rsb || rsb.ground !== false ? await GroundAtlas.load(base, this.G, this.renderer.capabilities.getMaxAnisotropy(), resolveLive(params, map, rsb).atlas === "road" ? "ground-road.json" : "ground.json") : null;
     if (token !== this.lastSceneLoad) {
       atlas?.dispose();
       return;
     }
+    this.live = resolveLive(params, map, rsb);
+    this.G.atlasHide.value.set(this.live.road === "b" ? 1 : 0, this.live.groundUp, this.live.sceneryUp, this.live.below);
     if (atlas) {
       this.atlas = atlas;
+      atlas.over = this.live.road === "c";
       this.scene.add(atlas.group);
     }
     this.hud.setGround(this.atlas ? this.groundOn : null);
+    this.texMesh = params.get("texmesh") !== "0" ? await TexMeshLayer.load(base, this.G) : null;
+    if (token !== this.lastSceneLoad) return;
+    if (this.texMesh) this.scene.add(this.texMesh.group);
+    this.canopy = params.get("canopy") !== "0" ? await CanopyLayer.load(base, this.G) : null;
+    if (token !== this.lastSceneLoad) return;
+    if (this.canopy) this.scene.add(this.canopy.group);
+    this.G.topView.value.y = params.get("canopy") === "debug" ? 1 : 0;
+    // the semantic map for Clean mode (optional; rsb/index.json says whether there is one, like the ground)
+    const sem = !rsb || rsb.semantics !== false ? await loadSemantics(base) : null;
+    // the reconstructed trees / poles / lights / signs (N9) replace their procedural stand-ins in Clean mode
+    // (on when the scene has instances.json; ?instances=0 turns them off, Live and Real never draw them)
+    const inst = sem && params.get("instances") !== "0" ? await loadInstances(base) : null;
+    if (token !== this.lastSceneLoad) return;
+    if (sem) {
+      this.semantics = new SemanticLayer(inst ? cullReplaced(sem, inst) : sem, drive, { hasAtlas: !!this.atlas });
+      if (inst) {
+        this.instLayer = new InstanceLayer(inst, this.semantics.haze, { highlightPredicted: params.get("pred") === "1" });
+        this.scene.add(this.instLayer.group);
+      }
+      this.scene.add(this.semantics.group);
+    }
+    const md = params.get("map") !== "0" ? await loadMapData(base) : null;
+    if (token !== this.lastSceneLoad) return;
+    if (md) {
+      this.mapLayer = new MapLayer(md, { observed: sem?.voxels ?? null, observedSurface: (x, y) => this.atlas?.surfaceAt(x, y) ?? null });
+      this.scene.add(this.mapLayer.group);
+      this.apron.mesh.visible = !md.terrain; // the map's terrain is the far ground; the haze apron would cover it
+    }
+    const surf = !rsb || rsb.semantics !== false ? await loadSurface(base) : null;
+    if (token !== this.lastSceneLoad) return;
+    if (surf) {
+      this.surface = surf;
+      this.scene.add(surf.group);
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      surf.setLook(this.realLook ? "real" : "clean");
+      surf.hideVoxels(this.semantics?.group);
+      // the reconstructed surfaces in photo colours are the primary view of a scene without splats
+      if (!params.get("mode") && !map?.tiles?.length) this.setMode("real");
+    }
+    this.hud.setClean(!!this.semantics || !!this.surface, !!this.surface);
+    if (this.mode === "clean" && !this.semantics && !this.surface) this.setMode("live");
     // director looks (captured shots only)
     if (this.director) this.scene.remove(this.director.group);
     this.director = params.get("director") ? new Director(params.get("director")!, drive, params) : null;
@@ -543,6 +667,7 @@ class App {
     }
     const predicted = params.get("predicted") === "1";
     if (this.atlas) this.atlas.predicted = predicted;
+    if (this.atlas && params.get("groundMask") === "1") this.atlas.maskMode = true;
     this.hud.setPredicted(predicted, !!this.gen?.count || !!this.atlas?.hasProvenance);
     // photographic layers: ?photo= (a scene name, a URL of an ibr.json, or off), else map.json "photo", else the
     // scene's own ibr.json, else (stitched-opt-* and live-* scenes) the newest ibr-* scene of the same drive
@@ -570,7 +695,8 @@ class App {
       // with the switches in the menu; ?layers=sky,backdrop,cutouts,movers is the former photo composition. The
       // photographed sky alone stays off too: across 93-140 s it carries ghost pole tops and a dark seam
       const ls = params.get("layers");
-      const list = ls ? (ls === "all" ? ["sky", "backdrop", "cutouts", "movers"] : ls.split(",")) : own ? ["sky", "backdrop", "cutouts", "movers"] : [];
+      // (a scene's own ibr.json may name its default layers: lite backdrops keep the measured sky, V8)
+      const list = ls ? (ls === "all" ? ["sky", "backdrop", "cutouts", "movers"] : ls.split(",")) : own ? (photo.json.defaultLayers ?? ["sky", "backdrop", "cutouts", "movers"]) : [];
       for (const k of Object.keys(this.photoOn) as (keyof PhotoSwitches)[]) this.photoOn[k] = list.includes(k);
       for (const k of Object.keys(this.photoEase) as (keyof PhotoSwitches)[]) this.photoEase[k] = this.photoOn[k] ? 1 : 0;
       // ?cutouts=5,6,7 (or all): static kinds drawn; borrowed layers default to poles, lights and signs
@@ -751,7 +877,7 @@ class App {
         const e = this.photoEase[key] + ((this.photoOn[key] ? 1 : 0) - this.photoEase[key]) * k;
         this.photoEase[key] = Math.abs(e - (this.photoOn[key] ? 1 : 0)) < 0.002 ? (this.photoOn[key] ? 1 : 0) : e;
       }
-      const base = ph.amountAt(this.T) * (1 - this.night) * (1 - this.memBlend);
+      const base = ph.amountAt(this.T) * (1 - this.night) * (1 - this.memBlend) * (this.mode === "clean" ? 0 : 1);
       const o = this.ctl.orbit;
       const cardView = this.ctl.mode === "chase" ? (1 - sm((Math.abs(o.az) * 180 / Math.PI - 18) / 12)) * (1 - sm((o.el * 180 / Math.PI - 7) / 8)) : 0;
       P.sky = base * this.photoEase.sky;
@@ -823,6 +949,12 @@ class App {
     G.loadFocus.value.set(focus.x, focus.y, focus.radius, mapFog ? focus.radius * 0.25 : 12);
     G.fogColor.value.set(this.fogColor.r, this.fogColor.g, this.fogColor.b);
     G.car.value.set(st.x, st.y, Math.cos(st.yaw), Math.sin(st.yaw));
+    // the road splats under and round the ego car carry its own body, shadow and reflections from the training photos
+    // (a teal/grey smear over its lower body and wheels): they give way inside its box, grown by their own size
+    // (README "The ego car"); ?egoCull=0 off, ?egoCull=x0,x1,halfWidth,height to tune
+    const ec = params.get("egoCull");
+    if (ec === "0" || !this.showCar || this.bare) G.egoCull.value.set(0, 0, 0, 0);
+    else G.egoCull.value.fromArray(ec ? ec.split(",").map(Number) : [-1.3, 4.1, 1.25, 2.0]);
     this.brakeGlow += (Math.max(0.28, this.car.brake) - this.brakeGlow) * (1 - Math.exp(-dt / 0.08));
     G.lights.value.set(1, this.brakeGlow, st.z, 0);
     const road = this.roadColour();
@@ -857,7 +989,7 @@ class App {
       // director looks: the splat shader's look, what is hidden, the overlays
       this.G.director.value.set(D.splatLook, D.amount, this.G.director.value.z, st.z);
       this.G.camPos.value.set(cam.position.x, cam.position.y, cam.position.z, 0);
-      if (this.tiles) this.tiles.group.visible = !D.has("atlas");
+      if (this.tiles) this.tiles.group.visible = !D.has("atlas") && this.mode !== "clean";
       if (this.objects) {
         this.objects.group.visible = this.objects.group.visible && !D.has("atlas");
         this.objects.vehicles.visible = !D.has("atlas") || D.has("tracks");
@@ -869,7 +1001,26 @@ class App {
       }
       D.update(this.T, cam, this.renderer.getDrawingBufferSize(new THREE.Vector2()), this.mapTiles, D.has("tracks") && this.objects ? this.objects.tracks(this.T) : null);
     }
-    this.atlas?.update(this.renderer, focus.x, focus.y, cam.position, this.groundOn && this.memBlend < 0.5 && !D?.hidesAtlas, now);
+    // Clean mode: the semantic layers instead of the splats (the scanned movers go with them)
+    const clean = this.mode === "clean" && (!!this.semantics || !!this.surface);
+    if (!D && this.tiles) this.tiles.group.visible = !clean;
+    if (!D && this.objects) this.objects.group.visible = !clean;
+    if (this.semantics) {
+      this.semantics.group.visible = clean;
+      if (this.instLayer) this.instLayer.group.visible = clean || (this.live.instances && this.mode !== "generative");
+      this.semantics.update(this.fogColor, hx, hy, h0, h1, hs, this.night);
+    }
+    this.mapLayer?.update(this.fogColor, hx, hy, this.night);
+    if (this.surface) {
+      this.surface.group.visible = clean;
+      this.surface.update(this.fogColor, hx, hy, h0, h1, hs, this.night, focus.x, focus.y, st.z);
+    }
+    this.atlas?.update(this.renderer, focus.x, focus.y, cam.position, (this.groundOn || clean) && this.memBlend < 0.5 && !D?.hidesAtlas, now);
+    this.texMesh?.update(focus.x, focus.y, this.groundOn && !clean && this.memBlend < 0.5 && !D?.hidesAtlas, now);
+    // crowns from above: the crown splats give way to the canopy impostor as the camera looks down
+    const top = this.canopy && this.tiles?.group.visible && this.mode !== "generative" ? topViewFade(cam) : 0;
+    if (Math.abs(top - this.G.topView.value.x) > 1e-4) { this.G.topView.value.x = top; this.dirtyParams = true; }
+    this.canopy?.update(top, !!this.tiles?.group.visible, Math.max(this.memBlend, this.atlas?.predicted ? 1 : 0));
     // Spark regenerates on camera motion by itself; time, shading or fades need an explicit nudge
     if (this.tiles && (this.T !== this.lastT || this.dirtyParams || this.night % 1 !== 0 || this.memBlend % 1 !== 0 || this.tiles.stats.loaded > 0)) this.tiles.touch();
     this.lastT = this.T;

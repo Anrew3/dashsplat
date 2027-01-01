@@ -1,5 +1,7 @@
 // Drive telemetry from drive.json (viewer scene contract), with interpolation by time and arc length.
 
+import { gaussSmooth } from "../render/wheelMath";
+
 export type DriveJson = {
   fps: number;
   duration: number;
@@ -20,6 +22,8 @@ export type DriveJson = {
   gear?: number[];
   lat?: number[];
   lon?: number[];
+  /** place label for the HUD; "" hides it; absent: looked up from the GPS track when there is one */
+  place?: string;
 };
 
 export type DriveState = {
@@ -32,6 +36,8 @@ export type DriveState = {
   roll: number;
   speed: number;
   steer: number;
+  /** steering-wheel angle smoothed over ~0.12 s (a pure function of time) */
+  steerS: number;
   ap: number;
   brake: boolean;
   blinkL: boolean;
@@ -71,6 +77,7 @@ export class Drive {
   readonly roll: Float32Array;
   readonly speed: Float32Array;
   readonly steer: Float32Array;
+  readonly steerS: Float32Array;
   readonly ap: Float32Array;
   readonly brake: Float32Array;
   readonly blinkL: Float32Array;
@@ -78,6 +85,7 @@ export class Drive {
   readonly gear: Float32Array;
   readonly lat?: Float64Array;
   readonly lon?: Float64Array;
+  readonly place?: string;
   /** cumulative arc length in metres */
   readonly s: Float64Array;
   readonly length: number;
@@ -87,6 +95,7 @@ export class Drive {
     this.n = n;
     this.fps = j.fps;
     this.origin = j.origin;
+    this.place = j.place;
     this.t = f64(j.t, n);
     this.duration = j.duration ?? this.t[n - 1];
     this.x = f64(j.x, n);
@@ -99,6 +108,7 @@ export class Drive {
     this.roll = f32(j.roll, n);
     this.speed = f32(j.speed, n);
     this.steer = f32(j.steer, n);
+    this.steerS = gaussSmooth(this.t, this.steer, 0.12);
     this.ap = f32(j.ap, n);
     this.brake = f32(j.brake, n);
     this.blinkL = f32(j.blink_l, n);
@@ -164,6 +174,7 @@ export class Drive {
     o.roll = L(this.roll);
     o.speed = Math.max(0, L(this.speed));
     o.steer = L(this.steer);
+    o.steerS = L(this.steerS);
     o.ap = this.ap[near];
     o.brake = this.brake[near] > 0.5;
     o.blinkL = this.blinkL[near] > 0.5;

@@ -19,7 +19,8 @@ dist/
 /envs/
 /third_party/
 /data/
-/calib/
+/calib/*
+!/calib/library/
 /poses/
 /depth/
 /masks/
@@ -59,3 +60,9 @@ film/captures/
 film/work/
 film/render/target/
 film/render/media/
+
+# Synthetic fixtures and test outputs (semantics stage)
+/work-fixtures/
+
+# Previews of private footage stay out of git
+pipeline/lite/report/hw3-*

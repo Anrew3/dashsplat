@@ -41,6 +41,8 @@ MAX_RAY_DEG = 88.0
 AUTO_MODEL = {"front": "da3-large-1.1", "back": "da3-large-1.1",
               "left_pillar": "mapanything-nomask", "right_pillar": "mapanything-nomask",
               "left_repeater": "mapanything-nomask", "right_repeater": "mapanything-nomask"}
+# HW3 repeaters are 1280x960 rectilinear-ish, not the 1448x938 HW4 fisheye the bake-off covered:
+# keep the repeater choice until a bake-off on real HW3 footage says otherwise (docs/HW3.md).
 
 
 class Odometer:

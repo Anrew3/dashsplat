@@ -106,7 +106,7 @@ def clean(scene, t0, t1, out, workers=8, step=3, max_range=60.0):
             if len(a["views"]) == len(obj):
                 return obj, a["views"], a["sky"], a["dyn"], a["dmin"]
     kf = J(RS / "depth/keyframes.json")["frames"]
-    jobs = [(c, e) for c in ("front", "left_pillar", "right_pillar") for e in kf[c][::step]
+    jobs = [(c, e) for c in ("front", "left_pillar", "right_pillar") if c in rig for e in kf[c][::step]
             if t0 - 10 <= e["t"] <= t1 + 10]
     P = scene.pts[obj, :3].astype("f8")
     cell = np.floor(P[:, :2] / 20).astype(int)
@@ -817,9 +817,11 @@ def flicker(out, tags, n0=0, n1=None, real=False):
                         depth_warp_filled=float(np.mean(efill)) if efill else None)
         print(tag, res[tag], flush=True)
     if real:
+        from pipeline.genfill.views import rig as _rig
+        _fw, _fh = _rig["front"].width, _rig["front"].height  # 2896x1876 on HW4
         t0, t1 = frames[0]["t"], frames[-1]["t"]
         tab = [r for r in J(RS / "data/drive/cams/front.json") if t0 <= r["t"] <= t1]
-        imgs = [cv.resize(rgb(RS / "data/drive/frames/front" / f"{r['n']:06d}.jpg"), (w, int(w * 1876 / 2896)),
+        imgs = [cv.resize(rgb(RS / "data/drive/frames/front" / f"{r['n']:06d}.jpg"), (w, int(w * _fh / _fw)),
                           interpolation=cv.INTER_AREA) for r in tab]
         res["real front video"] = dict(self_flow=seq_flow(imgs), frames=len(imgs))
         print("real", res["real front video"], flush=True)

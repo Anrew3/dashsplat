@@ -2,9 +2,14 @@ import hashlib, json, math, os, sys, subprocess as s, time, uuid, pathlib
 
 D = pathlib.Path(os.environ["RS_JOB_DIR"]).resolve()
 exe = os.environ.get("RUNPODCTL", "runpodctl")
-drive_job = os.environ.get("RS_PROFILE") == "5"
+# RS_PROFILE=build: `python -m pipeline.build --tier full` on a pod (same guards as the drive profile; input =
+# the locally prepared build root + source, streamed with RS_STUDIO_SSH="sh -c" RS_STUDIO_STREAM="tar cf - ...";
+# worker pipeline/cuda/build_worker.sh). pipeline.build only prints this command; the owner starts it.
+build_job = os.environ.get("RS_PROFILE") == "build"
+drive_job = os.environ.get("RS_PROFILE") == "5" or build_job
 fit_job = drive_job or os.environ.get("RS_PROFILE") == "4"
-prefix = "rs-drive5-" if drive_job else "rs-fit4-" if fit_job else "rs-cuda-"
+worker_sh = "build_worker.sh" if build_job else "drive_worker.sh"
+prefix = "rs-build-" if build_job else "rs-drive5-" if drive_job else "rs-fit4-" if fit_job else "rs-cuda-"
 wall_limit = 18000 if drive_job else 4200
 disk_rate = float(os.environ.get("RS_CONTAINER_GB", "60")) * .10 / 720
 start = 0.0 if fit_job else float(os.environ["RS_START_BALANCE"])
@@ -226,7 +231,7 @@ if successor:
     image = "nvcr.io/nvidia/pytorch:25.03-py3@sha256:54fd644e268346657619a987596e522e813d7abaaf92faafbe815b2b43cff16d"
     bootstrap = pathlib.Path(__file__).with_name("round3_boot.sh").read_text()
     if drive_job:
-        bootstrap = bootstrap.replace('sleep 3900;', f'sleep {wall_limit-180};').replace('^bash pipeline/cuda/setup.sh', '^bash pipeline/cuda/drive_worker.sh|^bash pipeline/cuda/setup.sh')
+        bootstrap = bootstrap.replace('sleep 3900;', f'sleep {wall_limit-180};').replace('^bash pipeline/cuda/setup.sh', f'^bash pipeline/cuda/{worker_sh}|^bash pipeline/cuda/setup.sh')
     args = json.dumps(
         {
             "entrypoint": ["/opt/nvidia/nvidia_entrypoint.sh"],
@@ -349,7 +354,7 @@ try:
     if drive_job:
         (D / (name + ".ssh.json")).write_text(json.dumps(cmd))
     remote_worker = cmd + [
-        "cd /root/rs && export RS=$PWD && timeout 16200 bash pipeline/cuda/drive_worker.sh" if drive_job else "cd /root/rs && export RS=$PWD && timeout 3000 bash pipeline/cuda/setup.sh"
+        f"cd /root/rs && export RS=$PWD && timeout 16200 bash pipeline/cuda/{worker_sh}" if drive_job else "cd /root/rs && export RS=$PWD && timeout 3000 bash pipeline/cuda/setup.sh"
     ]
     if successor:
         import threading

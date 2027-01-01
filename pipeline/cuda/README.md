@@ -1,5 +1,7 @@
 # dashsplat on NVIDIA
 
+**Next session:** [session/](session/README.md) is the guarded kit for one focused RunPod session that trains Mac students (DSEG, DDEPTH, Difix LoRA), builds a 60 s full-quality reference and probes Fixer / Instant NuRec (~3.7 h, ~$3 planned, $15 cap; dry run: `python -m pipeline.cuda.session.plan`; runbook: [session/RUNBOOK.md](session/RUNBOOK.md)). Nothing in it starts a pod without the owner's go.
+
 ## On your machine
 
 The rest of this README is the record of the port as the author ran it: inputs prepared on his Mac Studio

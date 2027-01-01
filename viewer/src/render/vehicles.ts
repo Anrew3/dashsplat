@@ -8,6 +8,8 @@
 
 import * as THREE from "three";
 import { AO_HALF_X, AO_HALF_Y, contactShadowTexture, EGO } from "./contactShadow";
+import { instantiate, type VehicleCatalog } from "./vehicleCatalog";
+import { GRADE_GLSL } from "./splatShader";
 
 export type VehicleKind = "saloon" | "coupe" | "suv" | "offroad" | "van" | "pickup" | "bus" | "lorry";
 
@@ -28,7 +30,11 @@ export function vehicleKind(name: string, cls: string, size?: number[]): Vehicle
   const c = cls.toLowerCase();
   if (c === "bus" || /\bbus\b/.test(n)) return "bus";
   if (/pickup/.test(n)) return "pickup";
-  if (c === "truck" || /lorry|semi|\btruck\b/.test(n)) return "lorry";
+  if (/lorry|semi|box truck|\bhgv\b/.test(n)) return "lorry";
+  // "truck" (the detector's class and the namer's word) is mostly the American pickup: on demo-hf60 22 of the 24
+  // photo-textured "truck" tracks are pickups (Super Duty, F-150, Tacoma), drawn as 7 m box lorries before (task
+  // TOP: "boxes from above"). Measured under 2.45 m tall -> a pickup; taller (box vans, lorries) stays a lorry
+  if (c === "truck" || /\btruck\b/.test(n)) return (size?.[2] ?? 3) < 2.45 ? "pickup" : "lorry";
   if (/minivan|\bvan\b/.test(n)) return "van";
   if (/off-?roader|jeep/.test(n)) return "offroad";
   if (/suv|crossover/.test(n)) return "suv";
@@ -74,7 +80,69 @@ export const GREY_PAINT: Paint = { color: new THREE.Color("#7c8186"), metal: 0.4
 // ---------------------------------------------------------------------------------------------------------
 // materials: per instance (a fade uniform and lamp levels each), sharing programs
 
-type VUniforms = { ground: { value: number }; fade: { value: number }; tail: { value: number }; head: { value: number } };
+type VUniforms = { ground: { value: number }; fade: { value: number }; ghost: { value: number }; tail: { value: number }; head: { value: number } };
+/** a photo-textured vehicle (objects.json `texture`, pipeline/semantics/vehicle_tex.py): its atlas (2 x 2 cells: rear,
+ *  front / left, right), which faces it has (1 observed, 0.85 mirrored, 0 none), the vehicle frame (world -> local),
+ *  the drawn box size, and an amount that eases in once the atlas has loaded */
+type PhotoUniforms = { tex: { value: THREE.Texture | null }; on: { value: THREE.Vector4 }; inv: { value: THREE.Matrix4 }; dims: { value: THREE.Vector3 }; amt: { value: number }; flat: { value: number }; paint: { value: THREE.Vector3 }; night: { value: number } };
+
+/** the Natural grade's uniforms (main.ts points these at SplatGlobals.grade / grade2), so the photo faces are graded
+ *  like the splats and the photo layers */
+export const VEHICLE_GRADE = { a: { value: new THREE.Vector4(1, 1, 1, 0) }, b: { value: new THREE.Vector4(1, 0, 1, 0) } };
+
+const PHOTO_VERT = /* glsl */ `
+  {
+    vec4 phW = modelMatrix * vec4(transformed, 1.0);
+    vPhP = (vPhInv * phW).xyz;
+    vPhN = mat3(vPhInv) * normalize(mat3(modelMatrix) * objectNormal);
+  }`;
+// the photo face by the surface's direction in the vehicle frame (roof and underside keep the paint), its uv from
+// the position across that face of the drawn box; written over the lit colour in display space (the photograph
+// already carries the light it was taken in), graded like the photo layers
+const PHOTO_FRAG = /* glsl */ `
+  if (vPhFlat > 0.0) {
+    vec3 n = normalize(vPhN);
+    vec3 p = vPhP;
+    float dim = 1.0 - 0.8 * vPhNight;
+    // the measured body colour (display space) as the base wherever no photo covers: an overcast hemisphere shade
+    // (sides a little under the roof, the underside dark) and a darker lower body, never the lit PBR paint (which
+    // reads black under an overcast sky); glass regions of a procedural body keep their own colour
+    float shade = n.z > 0.0 ? mix(0.88, 1.0, n.z) : mix(0.88, 0.5, -n.z);
+    shade *= mix(0.78, 1.0, smoothstep(0.0, 0.7, p.z));
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, vPhPaint * shade * dim, vPhFlat * PH_REGION);
+    if (vPhAmt > 0.0) {
+      vec3 D = vPhDims;
+      float ax = abs(n.x), ay = abs(n.y);
+      float side = max(ax, ay);
+      if (n.z < 0.85 && side > 0.3) {
+        vec2 uv; vec2 cell; float on;
+        if (ax > ay) {
+          if (n.x < 0.0) { uv = vec2((0.5 * D.y - p.y) / D.y, p.z / D.z); cell = vec2(0.0, 0.0); on = vPhOn.x; }
+          else { uv = vec2((p.y + 0.5 * D.y) / D.y, p.z / D.z); cell = vec2(1.0, 0.0); on = vPhOn.y; }
+        } else {
+          if (n.y > 0.0) { uv = vec2((0.5 * D.x - p.x) / D.x, p.z / D.z); cell = vec2(0.0, 1.0); on = vPhOn.z; }
+          else { uv = vec2((p.x + 0.5 * D.x) / D.x, p.z / D.z); cell = vec2(1.0, 1.0); on = vPhOn.w; }
+        }
+        if (on > 0.0) {
+          uv = clamp(uv, vec2(0.004), vec2(0.996));
+          vec4 ph = texture2D(vPhTex, vec2((cell.x + uv.x) * 0.5, 0.5 - cell.y * 0.5 + uv.y * 0.5));
+          float w = ph.a * on * vPhAmt * smoothstep(0.3, 0.6, side);
+          vec3 pc = rsGradePhoto(ph.rgb, vGrA, vGrB, vGrA.w) * dim;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, pc, w);
+        }
+      }
+    }
+  }`;
+
+// a painted roof on the Model 3 glass (task TOP): only Teslas have a glass roof; any other saloon drawn with the
+// Model 3 showed a black roof from above. The near-horizontal glass (world normal within ~20 degrees of up) takes
+// the flat measured body colour (display space, like the photo vehicles' base), lit by the overcast sky
+const ROOF_FRAG = /* glsl */ `
+  {
+    vec3 rN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+    float rf = smoothstep(0.9, 0.955, rN.z) * vRoof.w;
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, vRoof.rgb * mix(0.9, 1.0, rN.z), rf);
+  }`;
 
 /** over a generated clip (which has no depth): the share of each pixel covered by splats in front of the vehicles
  *  (render/vehicles + main.ts renderGenerative), read softly; x of info = on, yz = 1 / texture size */
@@ -96,23 +164,37 @@ float vOcclusion() {
 
 /** ground occlusion (as on the ego car), a dithered fade, and for procedural bodies per-vertex regions (aMat:
  *  glass, trim, red lamp, white lamp) that set colour, metalness, roughness, clear coat and lamp light */
-function patch(m: THREE.Material, U: VUniforms, regions: boolean) {
+function patch(m: THREE.Material, U: VUniforms, regions: boolean, P?: PhotoUniforms, roof?: { value: THREE.Vector4 }) {
   m.onBeforeCompile = (sh) => {
+    if (roof) sh.uniforms.vRoof = roof;
+    if (P) {
+      sh.uniforms.vPhTex = P.tex;
+      sh.uniforms.vPhOn = P.on;
+      sh.uniforms.vPhInv = P.inv;
+      sh.uniforms.vPhDims = P.dims;
+      sh.uniforms.vPhAmt = P.amt;
+      sh.uniforms.vPhFlat = P.flat;
+      sh.uniforms.vPhNight = P.night;
+      sh.uniforms.vPhPaint = P.paint;
+      sh.uniforms.vGrA = VEHICLE_GRADE.a;
+      sh.uniforms.vGrB = VEHICLE_GRADE.b;
+    }
     sh.uniforms.vGround = U.ground;
     sh.uniforms.vFade = U.fade;
+    sh.uniforms.vGhost = U.ghost;
     sh.uniforms.vTail = U.tail;
     sh.uniforms.vHead = U.head;
     sh.uniforms.vOccTex = VEHICLE_OCCLUSION.tex;
     sh.uniforms.vOccInfo = VEHICLE_OCCLUSION.info;
     sh.vertexShader = sh.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float vGround;\nvarying float vCarH;" + (regions ? "\nattribute vec4 aMat;\nvarying vec4 vMat;" : ""))
-      .replace("#include <project_vertex>", "#include <project_vertex>\n  vCarH = (modelMatrix * vec4(transformed, 1.0)).z - vGround;" + (regions ? "\n  vMat = aMat;" : ""));
+      .replace("#include <common>", "#include <common>\nuniform float vGround;\nvarying float vCarH;" + (regions ? "\nattribute vec4 aMat;\nvarying vec4 vMat;" : "") + (P ? "\nuniform mat4 vPhInv;\nvarying vec3 vPhP;\nvarying vec3 vPhN;" : ""))
+      .replace("#include <project_vertex>", "#include <project_vertex>\n  vCarH = (modelMatrix * vec4(transformed, 1.0)).z - vGround;" + (regions ? "\n  vMat = aMat;" : "") + (P ? PHOTO_VERT : ""));
     let f = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform float vFade;\nuniform float vTail;\nuniform float vHead;\nvarying float vCarH;" + OCC_GLSL + (regions ? "\nvarying vec4 vMat;" : ""))
-      .replace("#include <dithering_fragment>", "#include <dithering_fragment>\n  gl_FragColor.a *= 1.0 - vOcclusion();")
+      .replace("#include <common>", "#include <common>\n" + (roof ? "uniform vec4 vRoof;\n" : "") + "uniform float vFade;\nuniform float vGhost;\nuniform float vTail;\nuniform float vHead;\nvarying float vCarH;" + OCC_GLSL + (regions ? "\nvarying vec4 vMat;" : "") + (P ? "\nuniform sampler2D vPhTex;\nuniform vec4 vPhOn;\nuniform vec3 vPhDims;\nuniform float vPhAmt;\nuniform float vPhFlat;\nuniform float vPhNight;\nuniform vec3 vPhPaint;\nuniform vec4 vGrA;\nuniform vec4 vGrB;\nvarying vec3 vPhP;\nvarying vec3 vPhN;\n" + GRADE_GLSL : ""))
+      .replace("#include <dithering_fragment>", "#include <dithering_fragment>" + (roof ? ROOF_FRAG : "") + (P ? PHOTO_FRAG.replace(/PH_REGION/g, regions ? "(1.0 - clamp(vMat.x + vMat.y + vMat.z + vMat.w, 0.0, 1.0))" : "1.0") : "") + "\n  gl_FragColor.a *= (1.0 - vOcclusion()) * vFade;\n  if (vGhost > 0.0) { float gl = dot(gl_FragColor.rgb, vec3(0.3, 0.59, 0.11)); gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(gl * 0.6 + 0.05, gl * 0.72 + 0.08, gl * 0.95 + 0.16), 0.55 * vGhost); }")
       .replace(
         "#include <clipping_planes_fragment>",
-        "#include <clipping_planes_fragment>\n  if (vFade < 0.999 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) > vFade) discard;",
+        "#include <clipping_planes_fragment>",
       )
       .replace(
         "#include <aomap_fragment>",
@@ -152,7 +234,7 @@ function patch(m: THREE.Material, U: VUniforms, regions: boolean) {
     }
     sh.fragmentShader = f;
   };
-  m.customProgramCacheKey = () => (regions ? "veh-regions" : "veh");
+  m.customProgramCacheKey = () => (regions ? "veh-regions" : "veh") + (P ? "-photo" : "") + (roof ? "-roof" : "");
   m.needsUpdate = true;
 }
 
@@ -284,13 +366,41 @@ function buildBody(pr: Profile, L: number, W: number, H: number) {
 
 // ---------------------------------------------------------------------------------------------------------
 
-export type VehicleSpec = { kind: VehicleKind; dims: [number, number, number]; paint: Paint; parked: boolean };
-export type VehicleState = { x: number; y: number; z: number; yaw: number; speed: number; accel: number; dist: number; yawRate: number; fade: number };
+/** photo faces from objects.json `texture`: the atlas url and per face (rear, front, left, right) 1 observed, 0.85 mirrored, 0 none */
+export type VehiclePhoto = { url: string; faces: [number, number, number, number] };
+/** paintedRoof: drawn with the Model 3 but not a Tesla (no glass roof): the roof glass takes the body colour */
+export type VehicleSpec = { kind: VehicleKind; dims: [number, number, number]; paint: Paint; parked: boolean; photo?: VehiclePhoto; paintedRoof?: boolean };
+
+/** the darkest a photo vehicle's flat body colour is drawn (display luminance) */
+const FLAT_MIN_LUM = 0.13;
+/** counters for checks (window.__vehicleStats in the demo tool): vehicles made, with a usable photo atlas, flat
+ *  paint only (no texture in objects.json), failed atlas loads */
+export const VEHICLE_STATS = { made: 0, photo: 0, flat: 0, failed: 0 };
+if (typeof window !== "undefined") (window as unknown as { __vehicleStats: typeof VEHICLE_STATS }).__vehicleStats = VEHICLE_STATS;
+
+const photoCache = new Map<string, Promise<THREE.Texture>>();
+function loadPhoto(url: string) {
+  let p = photoCache.get(url);
+  if (!p) {
+    p = new THREE.TextureLoader().loadAsync(url).then((t) => {
+      // display values, written after the colour-space conversion like the splats
+      t.colorSpace = THREE.NoColorSpace;
+      t.anisotropy = 4;
+      return t;
+    });
+    photoCache.set(url, p);
+    p.catch(() => photoCache.delete(url));
+  }
+  return p;
+}
+export type VehicleState = { x: number; y: number; z: number; yaw: number; speed: number; accel: number; dist: number; yawRate: number; fade: number; ghost?: number };
 
 const TYRE_R = 0.37;
 
 /** shared parts: the Model 3 (body and wheels) to clone */
 export class VehicleKit {
+  /** curated CC0 / CC-BY models by body type (public/models/vehicles/manifest.json); empty or unset = the original look */
+  catalog: VehicleCatalog | null = null;
   constructor(readonly model: THREE.Object3D) {}
 
   make(spec: VehicleSpec): Vehicle {
@@ -300,7 +410,12 @@ export class VehicleKit {
 
 export class Vehicle {
   readonly root = new THREE.Group();
-  private readonly U: VUniforms = { ground: { value: 0 }, fade: { value: 0 }, tail: { value: 0 }, head: { value: 0 } };
+  private readonly U: VUniforms = { ground: { value: 0 }, fade: { value: 0 }, ghost: { value: 0 }, tail: { value: 0 }, head: { value: 0 } };
+  private readonly P: PhotoUniforms | null = null;
+  /** the painted roof on the Model 3 glass (display rgb, w = on) and its colour before the night dimming */
+  private readonly roof = { value: new THREE.Vector4(0, 0, 0, 0) };
+  private readonly roofBase = new THREE.Vector3();
+  private photoTarget = 0;
   private readonly wheels: { node: THREE.Object3D; front: boolean; r: number }[] = [];
   private readonly tailMats: THREE.MeshStandardMaterial[] = [];
   private readonly mats: THREE.Material[] = [];
@@ -316,16 +431,26 @@ export class Vehicle {
     const [L, W, H] = spec.dims;
     this.root.name = "vehicle";
     this.root.userData.vehicle = this;
+    VEHICLE_STATS.made++;
+    if (!spec.photo) {
+      if (VEHICLE_STATS.flat++ === 0) console.warn("vehicle without a usable photo texture (lit paint only); later ones are counted in window.__vehicleStats");
+    }
     const paint = (this.paint = new THREE.MeshPhysicalMaterial({ color: spec.paint.color, metalness: spec.paint.metal, roughness: spec.paint.rough, clearcoat: 1, clearcoatRoughness: 0.05 }));
     const glass = new THREE.MeshPhysicalMaterial({ color: 0x040506, metalness: 0, roughness: 0.02, ior: 2.0, clearcoat: 0 });
-    if (spec.kind === "saloon" || spec.kind === "coupe") {
+    const pick = kit.catalog?.pick(spec.kind, spec.dims) ?? null;
+    if (pick) {
+      // a curated model of this body type whose proportions fit the measured box, painted to the observed colour
+      this.root.add(instantiate(pick, paint, glass, this.mats));
+      this.mats.push(paint, glass);
+      this.wheelbase = 0.6 * L;
+    } else if (spec.kind === "saloon" || spec.kind === "coupe") {
       // the Model 3, scaled uniformly by length (round wheels) and centred on the box
       const s = THREE.MathUtils.clamp(L / (2 * EGO.halfL), 0.92, 1.08);
       const inner = kit.model.clone(true);
       inner.scale.setScalar(s);
       inner.position.set(-EGO.centreX * s, 0, spec.kind === "coupe" ? -0.01 : 0);
       inner.traverse((o) => {
-        if (o.name.startsWith("wheel_")) this.wheels.push({ node: o, front: o.name.includes("_f"), r: TYRE_R * s });
+        if (/^wheel_(fl|fr|rl|rr)$/.test(o.name)) this.wheels.push({ node: o, front: o.name.includes("_f"), r: TYRE_R * s });
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
         m.frustumCulled = true;
@@ -372,7 +497,16 @@ export class Vehicle {
       }
       this.wheelbase = b.wheels[0] - b.wheels[1];
     }
-    for (const m of this.mats) patch(m, this.U, m === paint && spec.kind !== "saloon" && spec.kind !== "coupe");
+    if (spec.photo) {
+      const ph = spec.photo;
+      const P: PhotoUniforms = { tex: { value: null }, on: { value: new THREE.Vector4(...ph.faces) }, inv: { value: new THREE.Matrix4() }, dims: { value: new THREE.Vector3(L, W, H) }, amt: { value: 0 }, flat: { value: 0 }, paint: { value: new THREE.Vector3() }, night: { value: 0 } };
+      this.P = P;
+      this.setFlat(spec.paint);
+      loadPhoto(ph.url).then((t) => { P.tex.value = t; this.photoTarget = 1; VEHICLE_STATS.photo++; }).catch((e) => { VEHICLE_STATS.failed++; console.warn("vehicle photo failed (flat measured paint instead)", ph.url, e); });
+    }
+    const roofed = !pick && !!spec.paintedRoof && (spec.kind === "saloon" || spec.kind === "coupe");
+    if (roofed) this.setFlat(spec.paint);
+    for (const m of this.mats) patch(m, this.U, !pick && m === paint && spec.kind !== "saloon" && spec.kind !== "coupe", m === paint && this.P ? this.P : undefined, roofed && m === glass ? this.roof : undefined);
     // the contact shadow, the ego car's stretched to this footprint
     this.shadow = new THREE.Mesh(
       new THREE.PlaneGeometry(2 * AO_HALF_X * (L / (2 * EGO.halfL)), 2 * AO_HALF_Y * (W / (2 * EGO.halfW))),
@@ -394,15 +528,41 @@ export class Vehicle {
 
   /** over a generated clip the vehicle is blended (its alpha carries the occlusion); otherwise opaque */
   setBlended(on: boolean) {
-    if (this.blended === on) return;
     this.blended = on;
-    for (const m of this.mats) m.transparent = on;
+    this.applyTransparent();
   }
   private blended = false;
+  /** a fade in or out is real alpha now (a screen-door dither read as hatching on every parked car at the
+   *  edge of its track); opaque the rest of the time */
+  private fading = false;
+  private applyTransparent() {
+    const on = this.blended || this.fading;
+    if (this.mats[0] && this.mats[0].transparent === on) return;
+    for (const m of this.mats) {
+      m.transparent = on;
+      m.needsUpdate = true;
+    }
+  }
 
   /** a colour found later (the scan's) */
+  /** the display-space base colour of a photo vehicle where no photo covers: the measured body colour, lifted off
+   *  black (an overcast photograph never has a body darker than this) */
+  private setFlat(p: Paint) {
+    const c = { r: 0, g: 0, b: 0 };
+    p.color.getRGB(c, THREE.SRGBColorSpace);
+    const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    const k = lum < FLAT_MIN_LUM ? (FLAT_MIN_LUM - lum) : 0;
+    this.roofBase.set(c.r + k, c.g + k, c.b + k);
+    this.roof.value.set(c.r + k, c.g + k, c.b + k, 1);
+    if (!this.P) return;
+    this.P.paint.value.set(c.r + k, c.g + k, c.b + k);
+    this.P.flat.value = 1;
+    if (lum < 1e-3) console.warn("vehicle paint is black, lifted to the floor", this.spec.kind);
+  }
+
   setPaint(p: Paint) {
     this.spec.paint = p;
+    this.setFlat(p);
     this.paint.color.copy(p.color);
     this.paint.metalness = p.metal;
     this.paint.roughness = p.rough;
@@ -411,9 +571,21 @@ export class Vehicle {
   update(st: VehicleState, night: number, dt: number) {
     this.root.position.set(st.x, st.y, st.z);
     this.root.rotation.set(0, 0, st.yaw);
+    if (this.P) {
+      // world -> vehicle frame (yaw about z, then the position); the parent groups are untransformed
+      const c = Math.cos(st.yaw), s = Math.sin(st.yaw);
+      this.P.inv.value.set(c, s, 0, -(c * st.x + s * st.y), -s, c, 0, s * st.x - c * st.y, 0, 0, 1, -st.z, 0, 0, 0, 1);
+      this.P.night.value = night;
+      this.P.amt.value += (this.photoTarget - this.P.amt.value) * (1 - Math.exp(-dt / 0.25));
+      if (this.P.amt.value > 0.995) this.P.amt.value = this.photoTarget;
+    }
+    if (this.roof.value.w > 0) this.roof.value.set(this.roofBase.x * (1 - 0.8 * night), this.roofBase.y * (1 - 0.8 * night), this.roofBase.z * (1 - 0.8 * night), 1);
     this.root.visible = st.fade > 0.003;
     this.U.ground.value = st.z;
     this.U.fade.value = st.fade;
+    this.fading = st.fade < 0.999;
+    this.applyTransparent();
+    this.U.ghost.value = st.ghost ?? 0;
     (this.shadow.material as THREE.MeshBasicMaterial).opacity = st.fade;
     // wheels roll with the distance travelled (capped against strobing) and steer with the yaw rate
     const ds = Number.isNaN(this.lastDist) ? 0 : st.dist - this.lastDist;
